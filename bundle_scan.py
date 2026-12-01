@@ -170,6 +170,41 @@ SONDAS = [
      lambda c: not _eh_html(c) and b'"host"' in c and b'"password"' in c),
     ("sftp-config.json", "HIGH", "config de SFTP do editor com host e senha",
      lambda c: not _eh_html(c) and b'"host"' in c and b'"password"' in c),
+    (".env.dev", "HIGH", "arquivo de ambiente de desenvolvimento com valores", _sinal_env),
+    (".env.prod", "HIGH", "arquivo de ambiente de produção com valores", _sinal_env),
+    (".env.staging", "HIGH", "arquivo de ambiente de homologação com valores", _sinal_env),
+    (".env.backup", "HIGH", "cópia de backup do arquivo de ambiente com valores", _sinal_env),
+    ("terraform.tfstate", "CRITICAL", "estado do Terraform (guarda segredos em texto puro)",
+     lambda c: not _eh_html(c) and b'"terraform_version"' in c),
+    ("terraform.tfstate.backup", "CRITICAL", "estado do Terraform (guarda segredos em texto puro)",
+     lambda c: not _eh_html(c) and b'"terraform_version"' in c),
+    (".aws/credentials", "CRITICAL", "credenciais da AWS",
+     lambda c: not _eh_html(c) and bool(re.search(rb"aws_access_key_id\s*=", c))),
+    (".docker/config.json", "HIGH", "login do Docker (registro de imagens)",
+     lambda c: not _eh_html(c) and b'"auths"' in c),
+    (".dockercfg", "HIGH", "login do Docker (registro de imagens)",
+     lambda c: not _eh_html(c) and b'"auth"' in c),
+    (".netrc", "HIGH", "credenciais de login do .netrc",
+     lambda c: not _eh_html(c) and bool(re.search(rb"machine\s+\S+\s+login\s+\S+", c))),
+    (".pypirc", "HIGH", "credenciais de publicação no PyPI",
+     lambda c: not _eh_html(c) and bool(re.search(rb"\[(?:distutils|pypi|testpypi)\]", c))
+     and b"password" in c),
+    (".pgpass", "HIGH", "senhas do PostgreSQL",
+     lambda c: not _eh_html(c) and bool(re.search(rb"(?m)^[\w.\-*]+:\d{2,5}:[\w*\-]+:[\w*\-]+:\S+", c))),
+    ("service-account-credentials.json", "CRITICAL", "chave de conta de serviço do Google",
+     lambda c: not _eh_html(c) and b'"private_key_id"' in c and b'"private_key"' in c),
+    ("docker-compose.yml", "MEDIUM", "arquivo docker-compose (serviços, portas e variáveis internas)",
+     lambda c: not _eh_html(c) and b"services:" in c),
+    (".mcp.json", "MEDIUM", "configuração de servidores MCP do agente",
+     lambda c: not _eh_html(c) and b'"mcpServers"' in c),
+    (".claude/settings.json", "MEDIUM", "configuração do agente (permissões e hooks)",
+     lambda c: not _eh_html(c) and (b'"permissions"' in c or b'"hooks"' in c)),
+    ("id_rsa", "CRITICAL", "chave privada SSH",
+     lambda c: not _eh_html(c) and b"PRIVATE KEY-----" in c),
+    (".ssh/id_rsa", "CRITICAL", "chave privada SSH",
+     lambda c: not _eh_html(c) and b"PRIVATE KEY-----" in c),
+    ("server.key", "CRITICAL", "chave privada do servidor",
+     lambda c: not _eh_html(c) and b"PRIVATE KEY-----" in c),
     # Servidor de desenvolvimento do Vite exposto como se fosse produção.
     ("@vite/client", "MEDIUM", "servidor de desenvolvimento do Vite (código-fonte sem build)",
      lambda c: not _eh_html(c) and b"import.meta.hot" in c),
@@ -330,6 +365,51 @@ def _sondar_firebase(db: str, bus) -> list[dict]:
         f"exija `auth != null` e dono por `auth.uid`.", evidencia=True)]
 
 
+_RE_TAG_EXTERNA = re.compile(r"<(script|link)\b([^>]*)>", re.I)
+# Hospedeiros cujo conteúdo muda de propósito (tag manager, captcha, pagamento, fonte
+# dinâmica): fixar o hash quebraria o site, e a própria documentação deles manda não fixar.
+_SRI_IMPOSSIVEL = (
+    "googletagmanager.com", "google-analytics.com", "static.cloudflareinsights.com",
+    "fonts.googleapis.com", "connect.facebook.net", "js.stripe.com", "www.paypal.com",
+    "maps.googleapis.com", "apis.google.com", "www.google.com", "www.gstatic.com",
+    "challenges.cloudflare.com", "js.hcaptcha.com", "platform.twitter.com", "cdn.ampproject.org",
+    "static.hotjar.com", "script.hotjar.com", "widget.intercom.io", "js.intercomcdn.com",
+    "cdn.jsdelivr.net/npm/@sentry", "js.sentry-cdn.com", "browser.sentry-cdn.com")
+
+
+def _achados_sri(url: str, html: str) -> list[dict]:
+    """`<script src>`/`<link rel=stylesheet>` de outro domínio sem `integrity`.
+
+    Sem o hash, quem controla (ou invade) aquele CDN troca o arquivo e o código roda no
+    seu site com o acesso do seu site (polyfill.io, 2024). Hospedeiros que mudam de
+    propósito (tag manager, captcha, pagamento) ficam de fora.
+    """
+    host = urlparse(url).netloc.lower()
+    soltos: list[str] = []
+    for m in _RE_TAG_EXTERNA.finditer(html):
+        tag, attrs = m.group(1).lower(), m.group(2)
+        if tag == "link" and not re.search(r"""\brel=["']?[^"'>]*\bstylesheet\b""", attrs, re.I):
+            continue
+        alvo = re.search(r"""\b(?:src|href)=["'](https?:)?//([^"']+)["']""", attrs, re.I)
+        if not alvo or re.search(r"\bintegrity\s*=", attrs, re.I):
+            continue
+        destino = alvo.group(2).lower()
+        dono = destino.split("/", 1)[0]
+        if dono == host or any(dono == x or dono.endswith("." + x) or destino.startswith(x)
+                               for x in _SRI_IMPOSSIVEL):
+            continue
+        soltos.append(destino.split("?", 1)[0][:90])
+    if not soltos:
+        return []
+    amostra = "; ".join(soltos[:4]) + (" …" if len(soltos) > 4 else "")
+    return [_achado(
+        "bundle.sem-sri", "LOW", url,
+        f"{len(soltos)} recurso(s) de outro domínio sem `integrity` (SRI): {amostra}. Se esse "
+        f"CDN for invadido ou vendido, o arquivo muda e roda no seu site. Acrescente "
+        f"`integrity=\"sha384-...\" crossorigin=\"anonymous\"` ou sirva o arquivo do próprio site.",
+        evidencia=True)]
+
+
 def _achados_estado_ssr(url: str, html: str) -> list[dict]:
     """`__NEXT_DATA__` / `__NUXT__`: segredos e campos que não deveriam ir ao navegador."""
     achados = []
@@ -456,6 +536,7 @@ def escanear_urls(urls: list[str], buscar_fn=buscar) -> list[dict]:
                 f'`<meta name="generator" content="{gerador}">` anuncia produto e versão '
                 f"(comum em WordPress/Joomla/Drupal). Remova a meta tag.", evidencia=True))
         achados += _achados_estado_ssr(url, texto_pag)
+        achados += _achados_sri(url, texto_pag)
         scripts = []
         for src in _RE_SCRIPT.findall(texto_pag):
             absoluto = urljoin(url, src)

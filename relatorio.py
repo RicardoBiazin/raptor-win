@@ -66,6 +66,8 @@ PREFIXO_OWASP = [
     ("db.", "A01"),
     ("sql.", "A01"),
     ("headers.", "A05"),
+    ("agente.", "A08"),
+    ("infra.", "A05"),
 ]
 
 _RE_LGPD = re.compile(r"privacidade\.dado-pessoal|dado-pessoal-em-demo|dump-de-banco")
@@ -219,6 +221,10 @@ _METAS = [
                 r"|typosquat|lib-vulneravel"),
      "o `raptor-win --sca` (ou `npm audit` / `pip-audit`) não lista mais o pacote, e a "
      "versão corrigida está fixada no lockfile."),
+    (re.compile(r"(?i)^agente\.|\.k8s-|\.docker-"),
+     "`git log -p -- <arquivo>` mostra quem introduziu o trecho e ele passou por revisão; o "
+     "arquivo não tem mais o texto ou a permissão apontada (em manifesto, o pod sobe sem a "
+     "capability/root)."),
     (re.compile(r"(?i)binario|executavel|compactado"),
      "`git ls-files` não lista mais o binário; ele é gerado no build ou publicado como release."),
 ]

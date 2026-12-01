@@ -34,6 +34,13 @@ and npx-confusion checks from usestrix/strix (Apache-2.0); the "not covered by t
 scan" section and the per-finding verification goals from humaidhahm/opencode-pentester
 and benavlabs/vibe-check (MIT).
 
+The Kubernetes and Dockerfile checks in `infra_lint.py` apply criteria from
+aquasecurity/trivy-checks (https://github.com/aquasecurity/trivy-checks, MIT); the
+extra `--url` probes come from projectdiscovery/nuclei-templates (MIT); the agent-file
+checks in `agent_files.py` follow the detection categories of NVIDIA/SkillSpector
+(https://github.com/NVIDIA/SkillSpector, Apache-2.0). Patterns and messages were
+written for raptor-win; no source file of those projects is included.
+
 raptor-win is an independent wrapper and is NOT affiliated with or endorsed by the
 RAPTOR project or its authors.
 

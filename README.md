@@ -410,7 +410,16 @@ aptor-win` (override with `RAPTOR_WIN_CACHE`).
   - **cookie attributes** (`Secure`, `HttpOnly`, `SameSite`) on the page's own `Set-Cookie`; the
     `sb-*-auth-token` cookies of `@supabase/ssr` are exempt from `HttpOnly` (it is by design);
   - **server-side state** (`__NEXT_DATA__`, `window.__NUXT__`): secret patterns inside it, and fields
-    like `password_hash`, `token` or `cpf` that the server serialized to every visitor.
+    like `password_hash`, `token` or `cpf` that the server serialized to every visitor;
+  - **missing Subresource Integrity**: a `<script src>` or `<link rel="stylesheet">` from another
+    domain without `integrity=`. If that CDN is taken over or sold, the file changes and runs on your
+    site (polyfill.io, 2024). Hosts that change on purpose (tag managers, captcha, payment widgets,
+    Google Fonts) are skipped;
+  - **credentials and infrastructure files left on the site**, still by content: `terraform.tfstate`
+    (+`.backup`), `.aws/credentials`, `.docker/config.json`, `.dockercfg`, `.netrc`, `.pypirc`,
+    `.pgpass`, `service-account-credentials.json`, `id_rsa`/`.ssh/id_rsa`/`server.key`,
+    `docker-compose.yml`, `.mcp.json`, `.claude/settings.json`, `.env.dev`/`.env.prod`/`.env.staging`/
+    `.env.backup` (probe list adapted from nuclei-templates, MIT).
 - **Committed binaries** (always on, needs git): tracked executables identified by **bytes**, not
   extension — PE, ELF, Mach-O, WebAssembly, `.pyc`, MSI, `.jar`/`.apk`/`.whl` — HIGH when packed
   (UPX, MPRESS…) or an installer (Inno Setup, NSIS, 7-Zip SFX), MEDIUM otherwise; archives LOW;
@@ -424,6 +433,26 @@ aptor-win` (override with `RAPTOR_WIN_CACHE`).
   `bunx`, `uvx`, `pipx run`, `pnpm dlx` with no pinned version or `@latest` (every time someone opens the
   project the editor downloads and **runs** the newest publication with the developer's access), `http://`
   URLs outside localhost, and the package name goes through the typosquat check.
+- **Agent instruction files** (`agent_files.py`; always on, local, no network): `SKILL.md`,
+  `.claude/commands|agents/*.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules`, `.cursorrules`,
+  `.github/copilot-instructions.md` and `.claude/settings.json`. The agent **reads** these as instructions
+  and acts with the developer's access, so a changed one is the vector of indirect prompt injection.
+  Reported (`agente.*`): bidirectional controls (Trojan Source, CVE-2021-42574); zero-width characters glued to
+  text (a leading BOM and emoji ZWJ are ignored); a hidden HTML/markdown comment carrying command verbs;
+  "ignore previous instructions"-style overrides (not when quoted in a code block, a blockquote or a line that
+  teaches to detect them); instructions to send the conversation or files out; a request collector
+  (webhook.site, ngrok, pipedream…) **together with** reading credentials; `curl … | sh`; a `!`cmd`` line with
+  network or credential access (run before the model reads the file); `tools: *`/`Bash(*)`; a skill name mixing
+  Latin with Cyrillic/Greek lookalikes; and, in `settings.json`, `bypassPermissions`, `allow: Bash(*)` and hooks
+  that call the network. Findings in `.claude/` are **not** labelled "tooling": that folder is exactly the target.
+  Detection categories from NVIDIA SkillSpector (Apache-2.0), patterns written for raptor-win.
+- **Kubernetes manifests and Dockerfiles** (`infra_lint.py`; no YAML library, reads per document and per
+  line): `hostPath`, `hostPort`, `externalIPs`, `allowPrivilegeEscalation: true`, `runAsUser: 0` or no
+  `runAsNonRoot`, `Unconfined` seccomp, dangerous capabilities (`SYS_ADMIN`, `NET_RAW`, `ALL`…), image without a
+  fixed tag, literal secrets in `env` and ConfigMaps, `readOnlyRootFilesystem` missing, RBAC `*`/`*`, bindings to
+  `system:anonymous`, ingress-nginx `*-snippet`; in a Dockerfile, a base without a fixed tag, a final `USER root`,
+  `ENV` secrets, `COPY` of keys/`.env`/credentials, `sudo`, `EXPOSE 22`. Helm templates (`{{ }}`) are skipped,
+  values are never printed. Criteria from aquasecurity/trivy-checks (MIT; the rule messages cite KSV-/DS- ids).
 - **Firebase rules** (`rules/raptorwin/firebase/`): `firestore.rules`/`storage.rules` with
   `allow write: if true`, "test mode" (`request.time < timestamp.date(...)`), `allow read: if true`
   and `match /{document=**}` open to any logged-in user; `database.rules.json` with `".read": true`.

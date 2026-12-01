@@ -39,6 +39,8 @@ import headers_lint
 import supply_chain
 import binarios
 import supabase_config
+import infra_lint
+import agent_files
 import secrets_scan
 import sql_lint
 import typosquat
@@ -1688,12 +1690,17 @@ def main() -> int:
             + supply_chain.escanear(targets, SKIP_DIRS)
             + binarios.escanear(targets, SKIP_DIRS)
             + supabase_config.escanear(targets, SKIP_DIRS)
+            + infra_lint.escanear(targets, SKIP_DIRS)
+            + agent_files.escanear(targets, SKIP_DIRS)
             + sql_lint.escanear(targets, SKIP_DIRS))
     if sqlf:
         # Mesma classificação de contexto dos achados do Semgrep (fixture/teste/
         # tooling), para que a contagem "exigem atenção" trate SQL igual ao resto.
         for f in sqlf:
-            f["context"] = classify_context(f["path"], f["rule"])
+            # Arquivo de agente em `.claude/` casa TOOLING_RE, mas é justamente a
+            # superfície de ataque (skill malicioso): não leva o rótulo "tooling".
+            if not f["rule"].startswith("agente."):
+                f["context"] = classify_context(f["path"], f["rule"])
         findings = sorted(findings + sqlf,
                           key=lambda f: (SEV_RANK.get(f["severity"], 9), f["path"], f["line"]))
 
