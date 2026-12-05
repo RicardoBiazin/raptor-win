@@ -26,6 +26,7 @@ _VERSAO = r"[0-9][0-9.a-z_\-]+"
 # de centenas de KB, onde padrão com `.*` fica quadrático.
 MAX_CONTEUDO = 512 * 1024
 _RE_SUFIXO = re.compile(r"(?:[.\-](?:min|slim|prod|production|js|umd|esm|bundle))+$")
+_RE_VERSAO_REAL = re.compile(r"^\d+(\.\d+)+")
 _SEV = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "low": "LOW"}
 
 
@@ -119,7 +120,12 @@ def detectar(url: str, texto: str) -> dict[str, str]:
                 if m and m.groups() and m.group(1):
                     # O grupo é guloso (o banner precisa disso) e, no nome do
                     # arquivo, engole o `.min` de `jquery-1.11.0.min.js`.
-                    achadas[nome] = _RE_SUFIXO.sub("", m.group(1)).rstrip(".-_")
+                    versao = _RE_SUFIXO.sub("", m.group(1)).rstrip(".-_")
+                    # Hash de build do Vite/Webpack (`vendor-vue-516d36be.js`)
+                    # começa por dígito e casaria como "versão": exige ponto.
+                    if not _RE_VERSAO_REAL.match(versao):
+                        continue
+                    achadas[nome] = versao
                     break
             if nome in achadas:
                 break

@@ -58,6 +58,13 @@ class RetireTests(unittest.TestCase):
         libs = retire.detectar("https://code.jquery.com/jquery-1.11.0.min.js", "")
         self.assertEqual(libs.get("jquery"), "1.11.0")
 
+    def test_hash_de_build_nao_vira_versao(self):
+        # vendor-vue-516d36be.js (Vite): o hash comeca por digito e nao e versao
+        libs = retire.detectar("https://x/build/assets/vendor-vue-516d36be.js", "")
+        self.assertNotIn("vue", libs)
+        libs = retire.detectar("https://x/build/assets/vendor-vue-3.4.21.js", "")
+        self.assertEqual(libs.get("vue"), "3.4.21")
+
     def test_backdoor_polyfill(self):
         self.assertTrue(retire.backdoor("https://cdn.polyfill.io/v3/polyfill.min.js"))
         self.assertIsNone(retire.backdoor("https://cdnjs.cloudflare.com/x.js"))
