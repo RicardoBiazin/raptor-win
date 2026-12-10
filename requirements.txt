@@ -1,6 +1,12 @@
 # raptor-win só precisa do Semgrep (que traz suas próprias dependências).
-semgrep==1.182.1
+semgrep==1.188.0
 
 # VERSAO FIXA (21/08/2026): faixa nao e' consultavel pelo OSV, e uma ferramenta
 # de seguranca que nao consegue medir a propria dependencia nao tem autoridade
 # para exigir isso dos outros projetos.
+
+# 1.188.0 (09/12/2026, publicada em 02/12): traz opentelemetry-api 1.45.x e fecha
+# GHSA-mf5v-w3w3-f6cg e GHSA-xcq7-p3pf-p88h. Ficam dois avisos que o PROPRIO semgrep
+# prende e o raptor-win nao consegue subir: mcp==1.29.0 (5 avisos, so' o servidor MCP
+# do semgrep usa; o raptor-win chama `semgrep scan`) e wcmatch~=8.3 (ReDoS, corrigido
+# na 11.2). A 1.189.0 saiu no mesmo dia desta troca e nao muda nenhum dos dois.
