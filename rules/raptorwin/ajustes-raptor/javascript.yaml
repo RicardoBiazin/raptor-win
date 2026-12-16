@@ -1,0 +1,722 @@
+rules:
+  # ---------------------------------------------------------------------------
+  # Versoes AJUSTADAS de tres regras JS/TS do RAPTOR (MIT; ver NOTICE e
+  # THIRD_PARTY/RAPTOR-LICENSE.txt). Fontes, mensagens e severidades sao as do
+  # upstream; o que muda esta' comentado em cada regra.
+  #
+  # Por que aqui e nao em rules/raptor/: aquela pasta e' espelho do upstream e
+  # a sincronizacao semanal sobrescreve qualquer edicao. Os ids levam o do
+  # upstream + "-raptorwin" (um baseline escrito com o id antigo continua
+  # casando, porque a comparacao e' por subcadeia), e o raptor_win.py descarta
+  # os achados das regras originais quando esta pasta esta' carregada -- ver
+  # RAPTOR_SUBSTITUIDAS. As regras de Python/Go/Java do upstream seguem
+  # intactas.
+  # ---------------------------------------------------------------------------
+
+  # SSRF -- origem fixa com valor do ambiente.
+  - id: raptor.web.ssrf.taint.javascript-raptorwin
+    message: >-
+      Potentially untrusted data reaches a URL-related construction or request
+      API. Review the actual callee, controlled URL components, request issuance
+      and destination checks. Use a strict destination allowlist or egress
+      controls where untrusted data can choose the request target.
+    languages: [javascript, typescript]
+    severity: CRITICAL
+    mode: taint
+    # raptor-win: duas mudancas sobre o upstream.
+    #  1. O sink e' a URL ($URL), nao a chamada inteira. Antes, uma chave de
+    #     process.env no cabecalho Authorization de um fetch com URL literal
+    #     acusava SSRF -- o destino nem era variavel.
+    #  2. Valor de process.env (AMBIENTE) dentro de uma URL cujo esquema, host
+    #     e a barra que abre o caminho sao LITERAIS (`https://host/...${v}` ou
+    #     "https://host/" + v) nao acusa: quem define a variavel e' o operador
+    #     do deploy e o host nao muda. Entrada de requisicao (USUARIO) continua
+    #     acusando mesmo com origem fixa, porque ainda escolhe o caminho no
+    #     host (`../admin`). Sem a barra literal (`https://host${v}`) o valor
+    #     pode trocar o host (`.evil.com/`) e acusa.
+    pattern-sources:
+      - label: USUARIO
+        pattern-either:
+          # Express — receiver-name anchored: bare $REQ.query/.params/
+          # .body/.headers sources match those field names on any local
+          # object, tainting fully hardcoded data (self-taint).
+          - patterns:
+              - pattern-either:
+                  - pattern: $REQ.query[...]
+                  - pattern: $REQ.query.$PROP
+                  - pattern: $REQ.params[...]
+                  - pattern: $REQ.params.$PROP
+                  - pattern: $REQ.body[...]
+                  - pattern: $REQ.body.$PROP
+                  - pattern: $REQ.headers[...]
+                  - pattern: $REQ.headers.$PROP
+                  - pattern: $REQ.get($FIELD)
+                  - pattern: $REQ.header($FIELD)
+              - metavariable-regex:
+                  metavariable: $REQ
+                  regex: '(?i)^(req|request)$'
+          # Koa — receiver-name anchored (same self-taint shape as the
+          # Express block above).
+          - patterns:
+              - pattern-either:
+                  - pattern: $CTX.query[...]
+                  - pattern: $CTX.query.$PROP
+                  - pattern: $CTX.request.query[...]
+                  - pattern: $CTX.request.query.$PROP
+                  - pattern: $CTX.params[...]
+                  - pattern: $CTX.params.$PROP
+                  - pattern: $CTX.request.body[...]
+                  - pattern: $CTX.request.body.$PROP
+                  - pattern: $CTX.get($FIELD)
+                  - pattern: $CTX.request.get($FIELD)
+                  - pattern: $CTX.header[...]
+                  - pattern: $CTX.header.$PROP
+                  - pattern: $CTX.headers[...]
+                  - pattern: $CTX.headers.$PROP
+                  - pattern: $CTX.request.header[...]
+                  - pattern: $CTX.request.header.$PROP
+                  - pattern: $CTX.request.headers[...]
+                  - pattern: $CTX.request.headers.$PROP
+              - metavariable-regex:
+                  metavariable: $CTX
+                  regex: '(?i)^(c|ctx|context)$'
+      - label: USUARIO
+        pattern: process.argv[...]
+      - label: AMBIENTE
+        pattern-either:
+          - pattern: process.env[...]
+          - pattern: process.env.$PROP
+    pattern-sinks:
+      - requires: USUARIO
+        patterns:
+          - pattern-either: &sinks_ssrf_js
+              # fetch (Node 18+ / browser)
+              - pattern: fetch($URL, ...)
+              # axios
+              - pattern: axios.get($URL, ...)
+              - pattern: axios.post($URL, ...)
+              - pattern: axios.put($URL, ...)
+              - pattern: axios.delete($URL, ...)
+              - pattern: axios.patch($URL, ...)
+              - pattern: axios.head($URL, ...)
+              - pattern: "axios.request({url: $URL, ...})"
+              - pattern: axios($URL, ...)
+              # got
+              - pattern: got($URL, ...)
+              - pattern: got.get($URL, ...)
+              - pattern: got.post($URL, ...)
+              # superagent
+              - pattern: superagent.get($URL)
+              - pattern: superagent.post($URL)
+              # Node http/https
+              - pattern: http.get($URL, ...)
+              - pattern: http.request($URL, ...)
+              - pattern: https.get($URL, ...)
+              - pattern: https.request($URL, ...)
+              # undici
+              - pattern: undici.fetch($URL, ...)
+              - pattern: undici.request($URL, ...)
+          - focus-metavariable: $URL
+      - requires: AMBIENTE
+        patterns:
+          - pattern-either: *sinks_ssrf_js
+          - metavariable-regex:
+              metavariable: $URL
+              constant-propagation: false
+              regex: >-
+                ^(?!`https?://[A-Za-z0-9.-]+(?::[0-9]+)?/)(?!["']https?://[A-Za-z0-9.-]+(?::[0-9]+)?/[^"']*["']\s*\+)
+          - focus-metavariable: $URL
+    metadata:
+      cwe: ["CWE-918"]
+      owasp_top_10: ["A10:2021-Server-Side Request Forgery"]
+      tags: ["security", "ssrf", "taint"]
+      raptorwin_substitui: raptor.web.ssrf.taint.javascript
+
+  # Log injection -- mais formas de remover CR/LF e resposta HTTP limpa.
+  - id: raptor.injection.log-injection.taint.javascript-raptorwin
+    message: >-
+      Untrusted data flows into a log message. An attacker can inject
+      newlines to forge log entries or corrupt log parsers. Sanitise
+      newlines or use an encoder that escapes them in the final output.
+    languages: [javascript, typescript]
+    severity: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          # Express — receiver-name anchored: bare $REQ.query/.params/
+          # .body/.headers sources match those field names on any local
+          # object, tainting fully hardcoded data (self-taint).
+          - patterns:
+              - pattern-either:
+                  - pattern: $REQ.query[...]
+                  - pattern: $REQ.query.$PROP
+                  - pattern: $REQ.params[...]
+                  - pattern: $REQ.params.$PROP
+                  - pattern: $REQ.body[...]
+                  - pattern: $REQ.body.$PROP
+                  - pattern: $REQ.headers[...]
+                  - pattern: $REQ.headers.$PROP
+                  - pattern: $REQ.get($FIELD)
+                  - pattern: $REQ.header($FIELD)
+              - metavariable-regex:
+                  metavariable: $REQ
+                  regex: '(?i)^(req|request)$'
+          # Koa — receiver-name anchored (same self-taint shape as the
+          # Express block above).
+          - patterns:
+              - pattern-either:
+                  - pattern: $CTX.query[...]
+                  - pattern: $CTX.query.$PROP
+                  - pattern: $CTX.request.query[...]
+                  - pattern: $CTX.request.query.$PROP
+                  - pattern: $CTX.params[...]
+                  - pattern: $CTX.params.$PROP
+                  - pattern: $CTX.request.body[...]
+                  - pattern: $CTX.request.body.$PROP
+                  - pattern: $CTX.get($FIELD)
+                  - pattern: $CTX.request.get($FIELD)
+                  - pattern: $CTX.header[...]
+                  - pattern: $CTX.header.$PROP
+                  - pattern: $CTX.headers[...]
+                  - pattern: $CTX.headers.$PROP
+                  - pattern: $CTX.request.header[...]
+                  - pattern: $CTX.request.header.$PROP
+                  - pattern: $CTX.request.headers[...]
+                  - pattern: $CTX.request.headers.$PROP
+              - metavariable-regex:
+                  metavariable: $CTX
+                  regex: '(?i)^(c|ctx|context)$'
+          # Generic
+          - pattern: process.env[...]
+          - pattern: process.env.$PROP
+          - pattern: process.argv[...]
+    pattern-sinks:
+      - patterns:
+          - pattern: console.log($MSG, ...)
+          - focus-metavariable: $MSG
+      - patterns:
+          - pattern: console.error($MSG, ...)
+          - focus-metavariable: $MSG
+      - patterns:
+          - pattern: console.warn($MSG, ...)
+          - focus-metavariable: $MSG
+      - patterns:
+          - pattern: console.info($MSG, ...)
+          - focus-metavariable: $MSG
+      # Generic application loggers; verify the concrete output encoder.
+      - patterns:
+          - pattern: $LOGGER.info($MSG, ...)
+          - focus-metavariable: $MSG
+      - patterns:
+          - pattern: $LOGGER.warn($MSG, ...)
+          - focus-metavariable: $MSG
+      - patterns:
+          - pattern: $LOGGER.error($MSG, ...)
+          - focus-metavariable: $MSG
+      - patterns:
+          - pattern: $LOGGER.debug($MSG, ...)
+          - focus-metavariable: $MSG
+      # Constant formats (including propagated aliases) are checked per value.
+      # Positions 1–4 are modeled; ambiguous formats stay conservative.
+      # Node console formatting consumes known directives; surplus strings
+      # are appended. JSON/inspect/numeric/CSS directives do not print raw strings.
+      - patterns:
+          - pattern: console.$METHOD($FORMAT, $VALUE, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:log|warn|error|info|debug)$
+          - metavariable-comparison:
+              comparison: >-
+                ($FORMAT == "") or re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+)*+$",
+                $FORMAT)
+          - metavariable-comparison:
+              comparison: >-
+                ($FORMAT == "") or (re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+){0}%s",
+                $FORMAT) or re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+){0,0}$",
+                $FORMAT))
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: console.$METHOD($FORMAT, $ARG1, $VALUE, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:log|warn|error|info|debug)$
+          - metavariable-comparison:
+              comparison: >-
+                ($FORMAT == "") or re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+)*+$",
+                $FORMAT)
+          - metavariable-comparison:
+              comparison: >-
+                ($FORMAT == "") or (re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+){1}%s",
+                $FORMAT) or re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+){0,1}$",
+                $FORMAT))
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: console.$METHOD($FORMAT, $ARG1, $ARG2, $VALUE, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:log|warn|error|info|debug)$
+          - metavariable-comparison:
+              comparison: >-
+                ($FORMAT == "") or re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+)*+$",
+                $FORMAT)
+          - metavariable-comparison:
+              comparison: >-
+                ($FORMAT == "") or (re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+){2}%s",
+                $FORMAT) or re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+){0,2}$",
+                $FORMAT))
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: console.$METHOD($FORMAT, $ARG1, $ARG2, $ARG3, $VALUE, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:log|warn|error|info|debug)$
+          - metavariable-comparison:
+              comparison: >-
+                ($FORMAT == "") or re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+)*+$",
+                $FORMAT)
+          - metavariable-comparison:
+              comparison: >-
+                ($FORMAT == "") or (re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+){3}%s",
+                $FORMAT) or re.match("^(?:[^%]|%%|%(?![%sdifjoOcO]))*+(?:%[sdifjoOc](?:[^%]|%%|%(?![%sdifjoOcO]))*+){0,3}$",
+                $FORMAT))
+          - focus-metavariable: $VALUE
+    # Both \n and \r must be handled — the character-class replace
+    # does, single-character replaces only qualify chained in both
+    # orders.
+    # Literal CR/LF value contracts, shared with header sanitization.
+    # Guarded assignment results preserve safe locals on Semgrep 1.177.
+    # Dynamic/encoded literals remain conservative; normalization is allowed
+    # only when the outer operation removes the introduced control.
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: const $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: let $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: var $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $INNER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"tr])*"|'(?:[^'\\\r\n$]|\\[\\'tr])*')$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+          - metavariable-regex:
+              metavariable: $FIRST
+              constant-propagation: false
+              regex: >-
+                ^/\\n/(?=[gimsu]*g)[gimsu]*$
+          - metavariable-regex:
+              metavariable: $SECOND
+              constant-propagation: false
+              regex: >-
+                ^/\\r/(?=[gimsu]*g)[gimsu]*$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: const $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: let $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: var $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $INNER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"tn])*"|'(?:[^'\\\r\n$]|\\[\\'tn])*')$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+          - metavariable-regex:
+              metavariable: $FIRST
+              constant-propagation: false
+              regex: >-
+                ^/\\r/(?=[gimsu]*g)[gimsu]*$
+          - metavariable-regex:
+              metavariable: $SECOND
+              constant-propagation: false
+              regex: >-
+                ^/\\n/(?=[gimsu]*g)[gimsu]*$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($CLASS, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($CLASS, $OUTER)
+                      - pattern: const $SAFE = $X.replace($CLASS, $OUTER)
+                      - pattern: let $SAFE = $X.replace($CLASS, $OUTER)
+                      - pattern: var $SAFE = $X.replace($CLASS, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $CLASS
+              constant-propagation: false
+              regex: >-
+                ^/\[(?:\\r\\n|\\n\\r)\]/(?=[gimsu]*g)[gimsu]*$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+        exact: true
+      # --- raptor-win: sanitizadores a mais -------------------------------
+      # Classe NEGADA que nao lista CR/LF: `.replace(/[^\w-]/g, "")` apaga
+      # tudo o que nao esta' na classe, entao CR e LF somem. So' valem
+      # elementos que nao podem conter um terminador de linha: \w, \d,
+      # escape de pontuacao (`\-`, `\.`) e caractere literal imprimivel; uma
+      # faixa entre dois imprimiveis comeca em 0x20 ou acima. `\s`, `\W`,
+      # `\x0a`, `\u000a`, `\t` e qualquer escape de letra deixam a regra
+      # conservadora. Exige a flag g: sem ela so' o 1o caractere sai.
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($NEG, $OUTER)
+              - pattern: $X.replaceAll($NEG, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($NEG, $OUTER)
+                      - pattern: const $SAFE = $X.replace($NEG, $OUTER)
+                      - pattern: let $SAFE = $X.replace($NEG, $OUTER)
+                      - pattern: var $SAFE = $X.replace($NEG, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $NEG
+              constant-propagation: false
+              regex: >-
+                ^/\[\^(?:\\[wd]|\\[^A-Za-z0-9]|[^\\\]\x00-\x1f\x7f\x{2028}\x{2029}])+\]/(?=[dgimsuvy]*g)[dgimsuvy]*$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+        exact: true
+      # Classe que lista \r E \n (em qualquer ordem, com outros caracteres
+      # junto e com + ou *), ou \s: `/[\r\n]+/g`, `/[\r\n\t]/g`, `/\s+/g`.
+      # O upstream so' aceita `[\r\n]` e `[\n\r]` exatos.
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($POS, $OUTER)
+              - pattern: $X.replaceAll($POS, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($POS, $OUTER)
+                      - pattern: const $SAFE = $X.replace($POS, $OUTER)
+                      - pattern: let $SAFE = $X.replace($POS, $OUTER)
+                      - pattern: var $SAFE = $X.replace($POS, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $POS
+              constant-propagation: false
+              regex: >-
+                ^/(?:\[(?!\^)(?=(?:[^\]\\]|\\.)*\\r)(?=(?:[^\]\\]|\\.)*\\n)(?:[^\]\\]|\\.)*\]|\[(?!\^)(?:[^\]\\]|\\.)*\\s(?:[^\]\\]|\\.)*\]|\\s)[+*]?/(?=[dgimsuvy]*g)[dgimsuvy]*$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+        exact: true
+      # O retorno de um cliente HTTP e' a resposta do servidor remoto, nao
+      # os argumentos da chamada. Sem isto, uma chave de API lida de
+      # process.env no cabecalho Authorization contaminava `resposta.status`
+      # e o corpo da resposta (o Semgrep passa a mancha do argumento para o
+      # retorno de qualquer chamada).
+      - patterns:
+          - pattern: $HTTP(...)
+          - metavariable-regex:
+              metavariable: $HTTP
+              regex: '(?:^|[^\w$])(?:fetch|fetchFn)$|^(?:axios|got|undici|superagent)(?:\.[A-Za-z]+)?$'
+      # fetch injetavel para teste: `await (opcoes.fetchFn ?? fetch)(url, init)`.
+      # O Semgrep 1.188 so' casa a chamada com callee entre parenteses junto
+      # do await.
+      - pattern-either:
+          - pattern: await ($ALT ?? fetch)(...)
+          - pattern: await ($ALT || fetch)(...)
+    metadata:
+      cwe: ["CWE-117"]
+      owasp_top_10: ["A9:2021-Security Logging and Monitoring Failures"]
+      tags: ["security", "injection", "log-injection", "taint"]
+      raptorwin_substitui: raptor.injection.log-injection.taint.javascript
+
+  # Header injection -- so' escritores reais de cabecalho de resposta.
+  - id: raptor.injection.header-injection.taint.javascript-raptorwin
+    message: >-
+      Untrusted data flows into an HTTP response header value. CR/LF can split
+      responses when the receiving header writer does not reject or neutralize
+      these characters. Verify the concrete API and validate header values.
+    languages: [javascript, typescript]
+    severity: HIGH
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          # Express — receiver-name anchored: bare $REQ.query/.params/
+          # .body/.headers sources match those field names on any local
+          # object, tainting fully hardcoded data (self-taint).
+          - patterns:
+              - pattern-either:
+                  - pattern: $REQ.query[...]
+                  - pattern: $REQ.query.$PROP
+                  - pattern: $REQ.params[...]
+                  - pattern: $REQ.params.$PROP
+                  - pattern: $REQ.body[...]
+                  - pattern: $REQ.body.$PROP
+                  - pattern: $REQ.headers[...]
+                  - pattern: $REQ.headers.$PROP
+                  - pattern: $REQ.get($FIELD)
+                  - pattern: $REQ.header($FIELD)
+              - metavariable-regex:
+                  metavariable: $REQ
+                  regex: '(?i)^(req|request)$'
+          # Koa — receiver-name anchored (same self-taint shape as the
+          # Express block above).
+          - patterns:
+              - pattern-either:
+                  - pattern: $CTX.query[...]
+                  - pattern: $CTX.query.$PROP
+                  - pattern: $CTX.request.query[...]
+                  - pattern: $CTX.request.query.$PROP
+                  - pattern: $CTX.params[...]
+                  - pattern: $CTX.params.$PROP
+                  - pattern: $CTX.request.body[...]
+                  - pattern: $CTX.request.body.$PROP
+                  - pattern: $CTX.get($FIELD)
+                  - pattern: $CTX.request.get($FIELD)
+                  - pattern: $CTX.header[...]
+                  - pattern: $CTX.header.$PROP
+                  - pattern: $CTX.headers[...]
+                  - pattern: $CTX.headers.$PROP
+                  - pattern: $CTX.request.header[...]
+                  - pattern: $CTX.request.header.$PROP
+                  - pattern: $CTX.request.headers[...]
+                  - pattern: $CTX.request.headers.$PROP
+              - metavariable-regex:
+                  metavariable: $CTX
+                  regex: '(?i)^(c|ctx|context)$'
+          # Generic
+          - pattern: process.env[...]
+          - pattern: process.env.$PROP
+          - pattern: process.argv[...]
+    pattern-sinks:
+      # raptor-win: so' os escritores REAIS de cabecalho. O upstream aceitava
+      # `$RES.set(nome, valor)` e `$RES.append(...)` em qualquer objeto, e um
+      # `Map` chamado `c` (contador) virava cabecalho HTTP: `c.get(...)` ainda
+      # casa a fonte do Koa `$CTX.get`, e `c.set(k, v)` fechava o fluxo.
+      - patterns:
+          - pattern: $RES.setHeader($NAME, $VALUE)
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: $RES.header($NAME, $VALUE)
+          - focus-metavariable: $VALUE
+      # set/append so' em receptor com cara de resposta ou de Headers:
+      # res, resp, response, resposta, reply, ctx, context (Koa), e qualquer
+      # nome terminado em headers/cabecalhos (`res.headers.set`, `h.headers`,
+      # `responseHeaders`). Fica de fora: Map, Set, URLSearchParams, FormData,
+      # cache e o `c.set` do Hono (variavel de contexto, nao cabecalho).
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.set($NAME, $VALUE)
+              - pattern: $RES.append($NAME, $VALUE)
+          - metavariable-regex:
+              metavariable: $RES
+              regex: '(?i)^(?:[\w$]+\.)*(?:res|resp|response|resposta|reply|ctx|context|[\w$]*headers|[\w$]*cabecalhos)$'
+          - focus-metavariable: $VALUE
+      # Node http: res.writeHead(status, [mensagem], { cabecalhos }).
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.writeHead($CODE, $HEADERS)
+              - pattern: $RES.writeHead($CODE, $MSG, $HEADERS)
+          - focus-metavariable: $HEADERS
+      # Fetch API / Next.js: o `headers` do init de uma RESPOSTA (inclui
+      # `new Headers({...})` passado ali). `new Headers` solto nao entra: o
+      # mesmo objeto monta requisicao de saida, e um token de process.env no
+      # Authorization nao e' injecao de cabecalho de resposta.
+      - patterns:
+          - pattern-either:
+              - pattern: "new Response($BODY, {..., headers: $HEADERS, ...})"
+              - pattern: "Response.json($BODY, {..., headers: $HEADERS, ...})"
+              - pattern: "new NextResponse($BODY, {..., headers: $HEADERS, ...})"
+              - pattern: "NextResponse.$M($BODY, {..., headers: $HEADERS, ...})"
+              - pattern: "NextResponse.next({..., headers: $HEADERS, ...})"
+          - focus-metavariable: $HEADERS
+    # Both \n and \r must be handled — the character-class replace
+    # does, single-character replaces only qualify chained in both
+    # orders.
+    # Only literal replacements proven to remove both controls qualify.
+    # The first step may normalize into the control removed by the second.
+    # Dynamic/encoded literals stay tainted; regex replacements cannot use $.
+    # Assignment-result branches preserve safe locals on Semgrep 1.177;
+    # local-only destinations avoid clearing an entire object/container.
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: const $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: let $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: var $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $INNER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"tr])*"|'(?:[^'\\\r\n$]|\\[\\'tr])*')$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+          - metavariable-regex:
+              metavariable: $FIRST
+              constant-propagation: false
+              regex: >-
+                ^/\\n/(?=[gimsu]*g)[gimsu]*$
+          - metavariable-regex:
+              metavariable: $SECOND
+              constant-propagation: false
+              regex: >-
+                ^/\\r/(?=[gimsu]*g)[gimsu]*$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: const $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: let $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                      - pattern: var $SAFE = $X.replace($FIRST, $INNER).replace($SECOND, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $INNER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"tn])*"|'(?:[^'\\\r\n$]|\\[\\'tn])*')$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+          - metavariable-regex:
+              metavariable: $FIRST
+              constant-propagation: false
+              regex: >-
+                ^/\\r/(?=[gimsu]*g)[gimsu]*$
+          - metavariable-regex:
+              metavariable: $SECOND
+              constant-propagation: false
+              regex: >-
+                ^/\\n/(?=[gimsu]*g)[gimsu]*$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($CLASS, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($CLASS, $OUTER)
+                      - pattern: const $SAFE = $X.replace($CLASS, $OUTER)
+                      - pattern: let $SAFE = $X.replace($CLASS, $OUTER)
+                      - pattern: var $SAFE = $X.replace($CLASS, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $CLASS
+              constant-propagation: false
+              regex: >-
+                ^/\[(?:\\r\\n|\\n\\r)\]/(?=[gimsu]*g)[gimsu]*$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+        exact: true
+      # --- raptor-win: sanitizadores a mais -------------------------------
+      # Classe NEGADA que nao lista CR/LF: `.replace(/[^\w-]/g, "")` apaga
+      # tudo o que nao esta' na classe, entao CR e LF somem. So' valem
+      # elementos que nao podem conter um terminador de linha: \w, \d,
+      # escape de pontuacao (`\-`, `\.`) e caractere literal imprimivel; uma
+      # faixa entre dois imprimiveis comeca em 0x20 ou acima. `\s`, `\W`,
+      # `\x0a`, `\u000a`, `\t` e qualquer escape de letra deixam a regra
+      # conservadora. Exige a flag g: sem ela so' o 1o caractere sai.
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($NEG, $OUTER)
+              - pattern: $X.replaceAll($NEG, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($NEG, $OUTER)
+                      - pattern: const $SAFE = $X.replace($NEG, $OUTER)
+                      - pattern: let $SAFE = $X.replace($NEG, $OUTER)
+                      - pattern: var $SAFE = $X.replace($NEG, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $NEG
+              constant-propagation: false
+              regex: >-
+                ^/\[\^(?:\\[wd]|\\[^A-Za-z0-9]|[^\\\]\x00-\x1f\x7f\x{2028}\x{2029}])+\]/(?=[dgimsuvy]*g)[dgimsuvy]*$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+        exact: true
+      # Classe que lista \r E \n (em qualquer ordem, com outros caracteres
+      # junto e com + ou *), ou \s: `/[\r\n]+/g`, `/[\r\n\t]/g`, `/\s+/g`.
+      # O upstream so' aceita `[\r\n]` e `[\n\r]` exatos.
+      - patterns:
+          - pattern-either:
+              - pattern: $X.replace($POS, $OUTER)
+              - pattern: $X.replaceAll($POS, $OUTER)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SAFE = $X.replace($POS, $OUTER)
+                      - pattern: const $SAFE = $X.replace($POS, $OUTER)
+                      - pattern: let $SAFE = $X.replace($POS, $OUTER)
+                      - pattern: var $SAFE = $X.replace($POS, $OUTER)
+                  - metavariable-regex:
+                      metavariable: $SAFE
+                      regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - metavariable-regex:
+              metavariable: $POS
+              constant-propagation: false
+              regex: >-
+                ^/(?:\[(?!\^)(?=(?:[^\]\\]|\\.)*\\r)(?=(?:[^\]\\]|\\.)*\\n)(?:[^\]\\]|\\.)*\]|\[(?!\^)(?:[^\]\\]|\\.)*\\s(?:[^\]\\]|\\.)*\]|\\s)[+*]?/(?=[dgimsuvy]*g)[dgimsuvy]*$
+          - metavariable-regex:
+              metavariable: $OUTER
+              constant-propagation: false
+              regex: >-
+                ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
+        exact: true
+    metadata:
+      cwe: ["CWE-113"]
+      owasp_top_10: ["A3:2021-Injection"]
+      tags: ["security", "injection", "header-injection", "taint"]
+      raptorwin_substitui: raptor.injection.header-injection.taint.javascript

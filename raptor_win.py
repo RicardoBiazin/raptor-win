@@ -263,6 +263,44 @@ def build_configs(exts: set[str], use_raptor: bool, use_registry: bool,
     return configs
 
 
+# Regras do RAPTOR que o raptor-win troca por uma versao ajustada.
+#
+# `rules/raptor/` e' espelho do upstream: a sincronizacao semanal sobrescreve
+# qualquer edicao ali. O ajuste mora em `rules/raptorwin/ajustes-raptor/`, com
+# id proprio (o do upstream + "-raptorwin"), e cada regra declara no metadata
+# `raptorwin_substitui: <id do upstream>`. Os achados da regra original saem
+# do relatorio quando a versao ajustada esta' carregada. `--exclude-rule` do
+# Semgrep nao serve: ele exige o id com o prefixo do CAMINHO da config
+# ("V.DEV.raptor-win.rules.raptor.sinks.raptor.web..."), que muda conforme
+# onde o raptor-win esta' instalado.
+AJUSTES_RAPTOR = WIN_RULES / "ajustes-raptor"
+_SUBSTITUI_RE = re.compile(r"^\s*raptorwin_substitui:\s*(\S+)\s*$", re.MULTILINE)
+
+
+def regras_substituidas(pasta: Path = AJUSTES_RAPTOR) -> tuple[str, ...]:
+    ids: list[str] = []
+    for arq in sorted(pasta.glob("*.yaml")) if pasta.is_dir() else []:
+        ids += _SUBSTITUI_RE.findall(arq.read_text(encoding="utf-8", errors="replace"))
+    return tuple(ids)
+
+
+def descartar_substituidas(sg: dict, ids: tuple[str, ...]) -> int:
+    """Tira de `sg["results"]` os achados das regras do upstream em `ids`.
+
+    O check_id vem com o caminho da config na frente, entao a comparacao e'
+    pelo fim, com o ponto: `...rules.raptor.sinks.raptor.web.ssrf.taint.javascript`
+    sai; `raptor.web.ssrf.taint.javascript-raptorwin` (a versao ajustada) fica.
+    Devolve quantos sairam."""
+    if not ids:
+        return 0
+    antes = sg.get("results", [])
+    fica = [r for r in antes
+            if not any(r.get("check_id", "") == i or r.get("check_id", "").endswith("." + i)
+                       for i in ids)]
+    sg["results"] = fica
+    return len(antes) - len(fica)
+
+
 def severity_of(res: dict) -> str:
     extra = res.get("extra", {})
     meta = extra.get("metadata", {}) or {}
@@ -1650,6 +1688,9 @@ def main() -> int:
         sg = run_semgrep(semgrep, configs, targets, args.exclude)
         if args.json_out:
             Path(args.json_out).write_text(json.dumps(sg, indent=2), encoding="utf-8")
+        # Depois do --json-out, que continua sendo o JSON bruto do Semgrep.
+        if str(WIN_RULES) in configs:
+            descartar_substituidas(sg, regras_substituidas())
         findings = collect(sg)
         files_scanned = len(sg.get("paths", {}).get("scanned", [])) or 0
         rules_run = len({r.get("check_id") for r in sg.get("results", [])})

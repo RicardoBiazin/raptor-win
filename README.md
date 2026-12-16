@@ -102,7 +102,8 @@ Windows launcher (puts `semgrep` on PATH automatically):
   of `rules/raptorwin`, Semgrep version, and the git commit of each target (`-dirty` when it has
   uncommitted changes). The RAPTOR rules change weekly; this tells whether a finding disappeared because
   the code was fixed or because the rule changed. A copy without `.git` shows `?`, never a guess.
-- `--json-out FILE` — write Semgrep's raw JSON.
+- `--json-out FILE` — write Semgrep's raw JSON (it still carries the results of the RAPTOR rules that
+  `rules/raptorwin/ajustes-raptor/` replaces; the console, Markdown and SARIF reports drop them).
 - `--executivo` — adds an **executive summary**: a 0–100 security score on the console and at the top of
   the `--md` report, the 5 main findings, a checklist of indications by OWASP Top 10 (2021) and LGPD,
   and a **correction prompt** for each finding (in Portuguese, ready to paste into an AI assistant).
@@ -543,7 +544,34 @@ Static analysis reports *possibilities*; you still validate exploitability.
   **MIT** licence. See `THIRD_PARTY/RAPTOR-LICENSE.txt` and `NOTICE`. Some RAPTOR rules reference
   CodeQL, which has its own non-commercial licence; `raptor-win` itself does not run CodeQL.
 - Rules under `rules/raptorwin/` are authored for `raptor-win` (MIT, same as the wrapper), kept
-  separate so the RAPTOR credit above stays unambiguous. Current set:
+  separate so the RAPTOR credit above stays unambiguous. The exception is
+  `ajustes-raptor/javascript.yaml`: **modified copies** of three RAPTOR JS/TS rules, with ids ending in
+  `-raptorwin`. `rules/raptor/` is a mirror that the weekly refresh overwrites, so the change lives here,
+  each copy names the original in `metadata.raptorwin_substitui`, and the scanner drops the original's
+  findings when the copy is loaded (a baseline written with the old id still matches: it is a substring).
+  What changes:
+  - `raptor.web.ssrf.taint.javascript-raptorwin` — the sink is the URL argument, not the whole call (an
+    API key from `process.env` in the `Authorization` header of a fetch to a literal URL was reported as
+    SSRF). A `process.env` value inside a URL whose scheme, host **and the `/` that opens the path** are
+    literal (`` `https://api.example.com/hooks/${id}` ``, `"https://api.example.com/" + v`) is not reported:
+    the deploy operator sets it and it cannot change the host. Request input is still reported there (it
+    still picks the path), and so is `` `https://host${v}` `` (no slash: `v` can be `.evil.com/`).
+  - `raptor.injection.log-injection.taint.javascript-raptorwin` — two more sanitisers: a **negated** class
+    that does not list CR/LF, with the `g` flag (`.replace(/[^\w-]/g, "")`; `\s`, `\W`, letter escapes and
+    `\x`/`\u` keep it reported), and any class listing both `\r` and `\n`, or `\s` (`/[\r\n]+/g`,
+    `/\s+/g`). The return of `fetch`/`axios`/`got` is the remote server's answer, so an API key in the
+    request no longer taints `response.status`.
+  - `raptor.injection.header-injection.taint.javascript-raptorwin` — `.set`/`.append` only on a receiver
+    that looks like a response or a `Headers` (`res`, `response`, `reply`, `ctx`, `*.headers`, …): a `Map`
+    named `c` was reported, because `c.get(...)` also matches the Koa source `ctx.get`. Adds
+    `res.writeHead(status, headers)` and the `headers` of `new Response`, `Response.json` and
+    `NextResponse.*`.
+  Current set of authored rules:
+  - `xss/react-dangerously-set-inner-html` — `dangerouslySetInnerHTML` with a dynamic value and no
+    `sanitize(...)`. Not reported: a string literal, a constant of the same file (Semgrep folds it), and an
+    `UPPER_SNAKE_CASE` name brought in by a named import (`import { THEME_SCRIPT } from "./theme"`), which is
+    evaluated once at module load and cannot carry request data. A camelCase import, a local `UPPER_CASE`
+    built from props and `ns.NAME` are still reported.
   - `supabase/rls-anon-select` — Postgres/Supabase Row Level Security `SELECT` policy granted to the
     `anon` role. RLS filters rows, not columns, so every column of the matching rows is world-readable
     (stock, cost, internal codes, PII). Flags the pattern for review; the fix is a column-limited view.

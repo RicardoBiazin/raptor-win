@@ -1,6 +1,9 @@
 """v1.24: arquivos de agente, Kubernetes/Dockerfile, SRI e sondas de credencial.
 Sem rede: respostas HTTP dubladas."""
 
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import agent_files  # noqa: E402
 import bundle_scan  # noqa: E402
 import infra_lint  # noqa: E402
+import raptor_win  # noqa: E402
 import relatorio  # noqa: E402
 
 PAG = "https://site.exemplo.com.br/"
@@ -287,6 +291,201 @@ class SondasEhSriTests(unittest.TestCase):
         self.assertIn("cdn.exemplo.net/lib.js", a[0]["message"])
         self.assertNotIn("googletagmanager", a[0]["message"])
         self.assertNotIn("outro.net", a[0]["message"])
+
+
+# ---------------------------------------------------------------------------
+# v1.24.5: falsos positivos de regras JS/TS vistos num app Next.js.
+#
+# Cada amostra marca a linha com `// ACUSA` (a regra tem de disparar ali) ou
+# `// LIMPO` (nao pode). As duas metades importam: tirar o falso positivo sem
+# perder a deteccao verdadeira ao lado dele.
+# ---------------------------------------------------------------------------
+AMOSTRAS_JS = {
+    # 1. SSRF: origem fixa + valor de process.env validado por regex.
+    "ssrf.ts": r'''
+export async function dispararHook(): Promise<string> {
+  const bruto = process.env.BUILD_HOOK?.trim() ?? "";
+  const codigo = /^[a-f0-9]{24}$/i.test(bruto) ? bruto : /^https:\/\/api\.example\.com\/build_hooks\/([a-f0-9]{24})$/i.exec(bruto)?.[1];
+  if (!codigo) return "sem-hook";
+  const r = await fetch(`https://api.example.com/build_hooks/${codigo}`, { method: "POST" }); // LIMPO
+  return r.ok ? "ok" : "falhou";
+}
+export async function outros(req: any) {
+  await fetch("https://api.example.com/v1/" + process.env.CAMINHO);                   // LIMPO
+  await fetch("https://api.example.com/v1", { headers: { a: process.env.CHAVE! } });  // LIMPO
+  await fetch(`https://api.example.com/x/${req.query.id}`);                           // ACUSA
+  await fetch(process.env.API_URL!);                                                  // ACUSA
+  await fetch(`${process.env.BASE}/x`);                                               // ACUSA
+  await fetch(`https://${process.env.HOST}/x`);                                       // ACUSA
+  await fetch(`https://api.example.com${process.env.CAMINHO}`);                       // ACUSA
+  await axios.get(req.query.url);                                                     // ACUSA
+}
+''',
+    # 2. Log injection: classe negada e resposta HTTP.
+    "log.ts": r'''
+type Cfg = { fetchFn?: typeof fetch };
+export async function enviarEmail(corpo: unknown, c: Cfg = {}): Promise<void> {
+  const chave = (process.env.MAIL_API_KEY ?? "").trim();
+  const resposta = await (c.fetchFn ?? fetch)("https://api.example.com/emails", {
+    method: "POST", headers: { Authorization: `Bearer ${chave}` }, body: JSON.stringify(corpo) });
+  const json = (await resposta.json()) as { name?: string };
+  console.error(`provedor recusou: ${resposta.status} ${String(json.name ?? "").replace(/[^\w-]/g, "").slice(0, 60)}`); // LIMPO
+}
+export function logs(req: any) {
+  console.log(`a ${String(req.query.n).replace(/[^\w .,-]/g, "")}`);       // LIMPO
+  console.log(`b ${String(req.query.n).replace(/[\r\n]+/g, " ")}`);         // LIMPO
+  console.log(`c ${String(req.query.n).replace(/[\n\r\t]/g, " ")}`);        // LIMPO
+  console.log(`d ${String(req.query.n).replace(/\s+/g, " ")}`);             // LIMPO
+  console.log(`e ${String(req.query.n).replaceAll(/[^A-Za-z0-9_-]/g, "")}`); // LIMPO
+  console.log(`f ${req.query.n}`);                                          // ACUSA
+  console.log(`g ${String(req.query.n).replace(/[^\s\w]/g, "")}`);          // ACUSA
+  console.log(`h ${String(req.query.n).replace(/[^\w]/, "")}`);             // ACUSA
+  console.log(`i ${String(req.query.n).replace(/[^\x00-\x7f]/g, "")}`);     // ACUSA
+  console.log(`j ${String(req.query.n).replace(/[^\W]/g, "")}`);            // ACUSA
+  console.log(`k ${String(req.query.n).replace(/[^a-z\n]/g, "")}`);         // ACUSA
+  console.log(`l ${String(req.query.n).replace(/[^\w-]/g, "\n")}`);         // ACUSA
+  console.log(`m ${String(req.query.n).replace(/[\r]/g, "")}`);             // ACUSA
+}
+''',
+    # 3. Header injection: Map chamado `c` nao e' resposta HTTP.
+    "header.ts": r'''
+import { NextResponse } from "next/server";
+type Pedido = { status: string };
+export function contagemPorStatus(pedidos: Pedido[]): Array<{ status: string; qtd: number }> {
+  const c = new Map<string, number>();
+  for (const p of pedidos) c.set(p.status, (c.get(p.status) ?? 0) + 1); // LIMPO
+  return [...c.entries()].map(([status, qtd]) => ({ status, qtd })).sort((a, b) => b.qtd - a.qtd);
+}
+export function cabecalhos(req: any, res: any, ctx: any) {
+  res.setHeader("X-A", req.query.a);                                    // ACUSA
+  res.set("X-B", req.query.b);                                          // ACUSA
+  ctx.set("X-C", ctx.query.c);                                          // ACUSA
+  res.headers.set("X-D", req.query.d);                                  // ACUSA
+  const headers = new Headers(); headers.append("X-E", req.query.e);    // ACUSA
+  res.writeHead(200, { "X-F": req.query.f });                           // ACUSA
+  const r1 = new Response("ok", { headers: { "X-G": req.query.g } });   // ACUSA
+  const r2 = NextResponse.json({}, { status: 200, headers: new Headers({ "X-H": req.query.h }) }); // ACUSA
+  const m = new Map<string, string>(); m.set("k", req.query.i);         // LIMPO
+  const p = new URLSearchParams(); p.append("q", req.query.j);          // LIMPO
+  res.set("X-K", String(req.query.k).replace(/[^\w-]/g, ""));           // LIMPO
+  return [r1, r2, m, p];
+}
+''',
+    # 4. dangerouslySetInnerHTML com constante importada.
+    "layout.tsx": r'''
+import { SCRIPT_TEMA, outroValor } from "./tema";
+import { BASE as ESTILO } from "./tema";
+const LOCAL = `(function(){var t=localStorage.getItem("${"tema"}")})()`;
+export function Layout({ html }: { html: string }) {
+  const HTML_X = html;
+  return (
+    <html>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: SCRIPT_TEMA }} /> {/* LIMPO */}
+        <style dangerouslySetInnerHTML={{ __html: ESTILO }}></style> {/* LIMPO */}
+        <script dangerouslySetInnerHTML={{ __html: LOCAL }} /> {/* LIMPO */}
+      </head>
+      <body>
+        <div dangerouslySetInnerHTML={{ __html: outroValor }} /> {/* ACUSA */}
+        <div dangerouslySetInnerHTML={{ __html: HTML_X }} /> {/* ACUSA */}
+        <div dangerouslySetInnerHTML={{ __html: `<p>${html}</p>` }} /> {/* ACUSA */}
+      </body>
+    </html>
+  );
+}
+''',
+}
+
+REGRA_DE = {"ssrf.ts": "raptor.web.ssrf.taint.javascript-raptorwin",
+            "log.ts": "raptor.injection.log-injection.taint.javascript-raptorwin",
+            "header.ts": "raptor.injection.header-injection.taint.javascript-raptorwin",
+            "layout.tsx": "raptorwin.xss.react-dangerously-set-inner-html"}
+
+
+class AjustesRegrasJsTests(unittest.TestCase):
+    """Roda o Semgrep UMA vez, com as regras ajustadas e a de
+    dangerouslySetInnerHTML, sobre as quatro amostras."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.semgrep = raptor_win.find_semgrep()
+        if not cls.semgrep:
+            raise unittest.SkipTest("semgrep não encontrado")
+        cls.tmp = tempfile.TemporaryDirectory()
+        d = Path(cls.tmp.name)
+        for nome, texto in AMOSTRAS_JS.items():
+            (d / nome).write_text(texto, encoding="utf-8")
+        env = os.environ.copy()
+        env["PATH"] = str(Path(cls.semgrep).parent) + os.pathsep + env.get("PATH", "")
+        out = subprocess.run(
+            [cls.semgrep, "--json", "--metrics=off", "--quiet",
+             "--config", str(raptor_win.AJUSTES_RAPTOR),
+             "--config", str(raptor_win.WIN_RULES / "xss" / "dom-sinks.yaml"), str(d)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
+        dados = json.loads(out.stdout)
+        cls.erros = dados.get("errors", [])
+        cls.achados = {(Path(r["path"]).name, r["start"]["line"], r["check_id"])
+                       for r in dados.get("results", [])}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_regras_compilam(self):
+        self.assertEqual(self.erros, [])
+
+    def _conferir(self, nome):
+        regra = REGRA_DE[nome]
+        linhas = {(arq, ln) for arq, ln, cid in self.achados if cid.endswith(regra)}
+        for n, texto in enumerate(AMOSTRAS_JS[nome].splitlines(), 1):
+            if "ACUSA" in texto:
+                self.assertIn((nome, n), linhas, f"{nome}:{n} devia acusar: {texto.strip()}")
+            elif "LIMPO" in texto:
+                self.assertNotIn((nome, n), linhas, f"{nome}:{n} não devia acusar: {texto.strip()}")
+
+    def test_ssrf_origem_fixa_com_valor_do_ambiente(self):
+        self._conferir("ssrf.ts")
+
+    def test_log_classe_negada_e_resposta_http(self):
+        self._conferir("log.ts")
+
+    def test_header_so_em_escritor_real_de_cabecalho(self):
+        self._conferir("header.ts")
+
+    def test_dangerously_constante_importada(self):
+        self._conferir("layout.tsx")
+
+
+class SubstituidasTests(unittest.TestCase):
+    def test_cada_ajuste_aponta_para_regra_que_existe_no_upstream(self):
+        """Se o upstream renomear ou apagar a regra, o filtro deixa de tirar
+        qualquer coisa e a versao ajustada passa a conviver com a original,
+        dobrando achados. Melhor quebrar aqui."""
+        ids = raptor_win.regras_substituidas()
+        self.assertEqual(len(ids), 3, ids)
+        upstream = "\n".join(p.read_text(encoding="utf-8")
+                             for p in raptor_win.RAPTOR_RULES.rglob("*.yaml"))
+        for i in ids:
+            self.assertIn(f"- id: {i}\n", upstream, i)
+
+    def test_descarta_so_a_original(self):
+        sg = {"results": [
+            {"check_id": "V.x.rules.raptor.sinks.raptor.web.ssrf.taint.javascript"},
+            {"check_id": "rules.raptorwin.ajustes-raptor.raptor.web.ssrf.taint.javascript-raptorwin"},
+            {"check_id": "raptor.web.ssrf.taint.javascript"},
+            {"check_id": "rules.raptor.sinks.raptor.web.ssrf.taint.python"},
+            {"check_id": "rules.raptor.sinks.raptor.web.ssrf.urlbuilder.javascript"},
+        ]}
+        saiu = raptor_win.descartar_substituidas(sg, ("raptor.web.ssrf.taint.javascript",))
+        self.assertEqual(saiu, 2)
+        self.assertEqual([r["check_id"].rsplit(".", 1)[-1] for r in sg["results"]],
+                         ["javascript-raptorwin", "python", "javascript"])
+
+    def test_sem_pasta_de_ajustes_nao_descarta_nada(self):
+        self.assertEqual(raptor_win.regras_substituidas(Path(tempfile.mkdtemp()) / "nao-existe"), ())
+        sg = {"results": [{"check_id": "raptor.web.ssrf.taint.javascript"}]}
+        self.assertEqual(raptor_win.descartar_substituidas(sg, ()), 0)
+        self.assertEqual(len(sg["results"]), 1)
 
 
 if __name__ == "__main__":

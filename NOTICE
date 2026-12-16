@@ -10,6 +10,13 @@ The Semgrep rule files under `rules/raptor/` are copied, unmodified, from RAPTOR
   Copyright (c) 2025-2026 Gadi Evron, Daniel Cuthbert, Thomas Dullien (Halvar Flake),
   Michael Bargury, John Cartwright
 
+`rules/raptorwin/ajustes-raptor/javascript.yaml` holds MODIFIED copies of three
+RAPTOR JavaScript/TypeScript rules (raptor.web.ssrf.taint.javascript,
+raptor.injection.log-injection.taint.javascript and
+raptor.injection.header-injection.taint.javascript), also under the MIT License.
+Sources, messages and severities are RAPTOR's; the changes are marked in the file.
+The originals under `rules/raptor/` stay unmodified.
+
 The typosquat detection in `typosquat.py` is a port of RAPTOR's
 `packages/sca/supply_chain/typosquat.py` — the algorithm (Damerau-Levenshtein with
 a distance cap, the character-set prefilter and the length bucketing), the

@@ -69,6 +69,19 @@ rules:
     patterns:
       # O atributo SOZINHO nao e' JS valido e o Semgrep recusa a regra inteira
       # ("Rule parse error"). O padrao tem de ser um elemento JSX completo.
+      #
+      # Constante do proprio arquivo (`const SCRIPT = "..."` ou template cujas
+      # interpolacoes sao outras constantes) o Semgrep ja' dobra por propagacao
+      # de constante, e o `pattern-not` de string literal abaixo a descarta.
+      # O que ele nao enxerga e' a constante IMPORTADA de outro modulo: um
+      # `import { SCRIPT_TEMA } from "./tema"` acusava o script inline de
+      # tema, que e' texto fixo. Por isso o ultimo `pattern-not`: valor que e'
+      # um NOME_EM_CAIXA_ALTA vindo de import nomeado (com ou sem `as`) nao
+      # acusa. Constante de modulo e' avaliada uma vez, no carregamento: nao
+      # carrega dado de uma requisicao. O que se perde: um NOME_EM_CAIXA_ALTA
+      # exportado por outro modulo e montado la' com dado externo (lido do
+      # banco no carregamento, por exemplo). Nome em camelCase, importado ou
+      # nao, e NOME_EM_CAIXA_ALTA local continuam acusando.
       - pattern-either:
           - pattern: "<$EL ... dangerouslySetInnerHTML={{__html: $V}} />"
           - pattern: "<$EL ... dangerouslySetInnerHTML={{__html: $V}}>...</$EL>"
@@ -78,6 +91,27 @@ rules:
       - pattern-not: "<$EL ... dangerouslySetInnerHTML={{__html: DOMPurify.sanitize(...)}}>...</$EL>"
       - pattern-not: "<$EL ... dangerouslySetInnerHTML={{__html: $P.sanitize(...)}} />"
       - pattern-not: "<$EL ... dangerouslySetInnerHTML={{__html: $P.sanitize(...)}}>...</$EL>"
+      # Import nomeado. O `$V` nao pode vir do proprio import: numa negacao o
+      # Semgrep nao unifica o nome do import com o uso, e um
+      # `pattern-not-inside: import { $V } ...` nunca descartava nada (medido
+      # no 1.188). O import liga `$IMP` e a comparacao e' pelo texto.
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern-inside: |
+                    import { $IMP } from "$M";
+                    ...
+                - pattern-inside: |
+                    import { $ORIGINAL as $IMP } from "$M";
+                    ...
+            - pattern-either:
+                - pattern: "<$EL ... dangerouslySetInnerHTML={{__html: $V}} />"
+                - pattern: "<$EL ... dangerouslySetInnerHTML={{__html: $V}}>...</$EL>"
+            - metavariable-regex:
+                metavariable: $V
+                regex: '^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$'
+            - metavariable-comparison:
+                comparison: str($IMP) == str($V)
     metadata:
       cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation (XSS)"]
       owasp_top_10: ["A03:2021-Injection"]
