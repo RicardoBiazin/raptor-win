@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -326,6 +327,16 @@ def _e_saida_de_build(partes: tuple[str, ...], publish: str) -> bool:
     return any(p0 == x or p0.startswith(x + "-") for x in PREFIXOS_DE_BUILD)
 
 
+def _ignorado_pelo_git(raiz: Path, arq: Path) -> bool:
+    """O git ignora o arquivo? Falso quando não há git para perguntar."""
+    try:
+        p = subprocess.run(["git", "-C", str(raiz), "check-ignore", "-q", str(arq)],
+                           capture_output=True, timeout=10)
+        return p.returncode == 0
+    except Exception:
+        return False
+
+
 def _achados_headers_fora_do_publish(arq: Path, raiz: Path, publish: str) -> list[dict]:
     """`_headers` que o build nunca vai copiar.
 
@@ -344,6 +355,8 @@ def _achados_headers_fora_do_publish(arq: Path, raiz: Path, publish: str) -> lis
         return []
     if _e_saida_de_build(partes, publish):
         return []                              # copia gerada pelo build
+    if _ignorado_pelo_git(raiz, arq):
+        return []                              # saída local (de teste, preview): não vai ao deploy
     if len(partes) > 1 and partes[0] in COPIADOS_NO_BUILD:
         return []                              # fonte no lugar certo
     if len(partes) > 1 and partes[-2] in COPIADOS_NO_BUILD:

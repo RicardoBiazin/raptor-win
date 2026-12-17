@@ -190,6 +190,9 @@ select current_setting('server_version') as versao,
 # `acldefault('f', proowner)` é essencial: `proacl IS NULL` significa privilégio
 # PADRÃO, e o padrão de função É `EXECUTE TO PUBLIC`. Ler NULL como "sem grants"
 # perderia o caso mais comum de todos.
+# trigger e event_trigger ficam de fora: o PostgREST não os chama (nem por RPC), então o
+# EXECUTE de anon numa função de event trigger (ex.: a de RLS automático do Supabase)
+# não abre nada. (Comentário aqui, não no SQL: a guarda de somente leitura recusa `--`.)
 _Q_FUNCOES = """
 select n.nspname as schema,
        p.proname as nome,
@@ -212,7 +215,7 @@ select n.nspname as schema,
   join pg_namespace n on n.oid = p.pronamespace
   left join pg_roles o on o.oid = p.proowner
  where p.prokind in ('f', 'p')
-   and p.prorettype <> 'pg_catalog.trigger'::regtype
+   and p.prorettype not in ('pg_catalog.trigger'::regtype, 'pg_catalog.event_trigger'::regtype)
    and n.nspname <> all (array[{SCHEMAS}]::name[])
    and n.nspname not like 'pg\\_%'
    and not exists (select 1 from pg_depend d

@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 import urllib.request
 from collections import Counter, defaultdict
@@ -418,6 +419,11 @@ def run_semgrep(semgrep: str, configs: list[str], targets: list[Path], excludes:
     # Basta pôr no PATH do subprocesso o diretório de onde o próprio
     # semgrep veio: quem está ali é exatamente o par que falta.
     env = os.environ.copy()
+    # O semgrep abre ~/.semgrep/semgrep.log em modo "w": duas varreduras ao mesmo
+    # tempo brigam pelo arquivo e a segunda morre com PermissionError antes de
+    # escanear. Cada execução ganha o próprio log (a não ser que o usuário fixe um).
+    if not env.get("SEMGREP_LOG_FILE"):
+        env["SEMGREP_LOG_FILE"] = str(Path(tempfile.gettempdir()) / f"raptor-win-semgrep-{os.getpid()}.log")
     pasta = str(Path(semgrep).parent)
     if pasta and pasta not in env.get("PATH", "").split(os.pathsep):
         env["PATH"] = pasta + os.pathsep + env.get("PATH", "")
@@ -433,7 +439,12 @@ def run_semgrep(semgrep: str, configs: list[str], targets: list[Path], excludes:
                           encoding="utf-8", errors="replace", env=env)
     if not proc.stdout.strip():
         sys.stderr.write(proc.stderr or "semgrep produced no output\n")
-        if "pysemgrep" in (proc.stderr or ""):
+        if "semgrep.log" in (proc.stderr or "") and "PermissionError" in (proc.stderr or ""):
+            sys.stderr.write(
+                "\nDica: o semgrep não conseguiu abrir o próprio log (outra varredura usando o\n"
+                "mesmo arquivo?). Defina SEMGREP_LOG_FILE com um caminho só desta execução.\n",
+            )
+        elif "pysemgrep" in (proc.stderr or ""):
             sys.stderr.write(
                 f"\nDica: o semgrep foi encontrado em {pasta}, mas o componente\n"
                 "pysemgrep não. Confira se os dois estão nessa pasta:\n"
