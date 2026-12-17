@@ -715,6 +715,17 @@ rules:
               regex: >-
                 ^(?:"(?:[^"\\\r\n$]|\\[\\"t])*"|'(?:[^'\\\r\n$]|\\[\\'t])*')$
         exact: true
+      # Comparacao vira booleano: `process.env.NODE_ENV !== "production"`
+      # escolhe um trecho fixo do cabecalho (CSP de desenvolvimento), mas o
+      # texto do ambiente nunca chega ao valor. So' a comparacao em si fica
+      # limpa: o mesmo valor usado num ramo do ternario continua acusado.
+      - patterns:
+          - pattern-either:
+              - pattern: $A === $B
+              - pattern: $A !== $B
+              - pattern: $A == $B
+              - pattern: $A != $B
+        exact: true
     metadata:
       cwe: ["CWE-113"]
       owasp_top_10: ["A3:2021-Injection"]
