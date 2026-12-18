@@ -1,0 +1,104 @@
+rules:
+  # ---------------------------------------------------------------------------
+  # NAO e' regra do RAPTOR. "Precos e pagamentos conferidos": o valor cobrado
+  # tem que sair do CATALOGO no servidor, nunca do corpo da requisicao. Quando o
+  # `amount`/`unit_amount` vem de `req.body`, quem abre o DevTools troca R$ 500
+  # por R$ 0,01 e paga. Checado em 17/12/2026: o Registry do Semgrep nao tem
+  # regra equivalente.
+  #
+  # Taint simples: fonte = entrada da requisicao; sumidouro = o campo de valor
+  # numa chamada de criacao de cobranca (Stripe, Mercado Pago). Preco lido do
+  # banco/catalogo nao e' fonte, entao nao dispara.
+  # ---------------------------------------------------------------------------
+  - id: raptorwin.pagamento.valor-vindo-do-cliente
+    message: >-
+      O valor da cobrança (`amount`/`unit_amount`/`transaction_amount`) vem da
+      requisição do cliente. Quem altera o corpo no DevTools paga o que quiser.
+      Receba só o id do produto e a quantidade, e calcule o total no servidor a
+      partir do catálogo (e do cupom, conferido no servidor também).
+    languages: [javascript, typescript]
+    severity: ERROR
+    mode: taint
+    pattern-sources:
+      - pattern: $REQ.body
+      - pattern: $REQ.query
+      - pattern: $REQ.params
+      - pattern: await $REQ.json()
+      - pattern: await $REQ.formData()
+    # O valor que sai do banco/catálogo é seguro mesmo que a CHAVE da busca tenha vindo do
+    # cliente (`.eq("id", produtoId)`): o taint atravessa a chamada e precisa ser cortado.
+    pattern-sanitizers:
+      - pattern: $DB.from(...).$A(...)
+      - pattern: $DB.from(...).$A(...).$B(...)
+      - pattern: $DB.from(...).$A(...).$B(...).$C(...)
+      - pattern: $DB.from(...).$A(...).$B(...).$C(...).$D(...)
+      - pattern: $DB.from(...).$A(...).$B(...).$C(...).$D(...).$E(...)
+      - patterns:
+          - pattern: $CATALOGO[...]
+          - metavariable-regex:
+              metavariable: $CATALOGO
+              regex: ^([A-Z][A-Z0-9_]+|precos?|prices?|catalogo|catalog|planos|plans)$
+      - pattern: precoDoCatalogo(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $SINK
+          - pattern-inside: |
+              $S.paymentIntents.create({..., amount: $SINK, ...})
+      - patterns:
+          - pattern: $SINK
+          - pattern-inside: |
+              $S.checkout.sessions.create({..., unit_amount: $SINK, ...})
+      - patterns:
+          - pattern: $SINK
+          - pattern-inside: |
+              {..., unit_amount: $SINK, ...}
+          - pattern-inside: |
+              $S.checkout.sessions.create(...)
+      - patterns:
+          - pattern: $SINK
+          - pattern-inside: |
+              {..., transaction_amount: $SINK, ...}
+    metadata:
+      cwe: ["CWE-472: External Control of Assumed-Immutable Web Parameter"]
+      owasp_top_10: ["A04:2021-Insecure Design"]
+      references:
+        - https://docs.stripe.com/payments/accept-a-payment?platform=web&ui=elements#create-intent
+      tags: ["security", "payment", "stripe", "price-tampering"]
+      confidence: MEDIUM
+
+  - id: raptorwin.pagamento.valor-vindo-do-cliente-py
+    message: >-
+      O valor da cobrança (`amount`) vem da requisição do cliente. Quem altera o
+      corpo paga o que quiser. Receba só o id do produto e a quantidade e calcule o
+      total no servidor, a partir do catálogo.
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    pattern-sources:
+      - pattern: request.json
+      - pattern: request.get_json(...)
+      - pattern: request.form
+      - pattern: request.args
+      - pattern: request.POST
+      - pattern: request.GET
+      - pattern: request.data
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $CATALOGO[...]
+          - metavariable-regex:
+              metavariable: $CATALOGO
+              regex: ^([A-Z][A-Z0-9_]+|precos?|prices?|catalogo|catalog|planos|plans)$
+    pattern-sinks:
+      - patterns:
+          - pattern: $SINK
+          - pattern-inside: |
+              stripe.PaymentIntent.create(..., amount=$SINK, ...)
+      - patterns:
+          - pattern: $SINK
+          - pattern-inside: |
+              stripe.checkout.Session.create(...)
+    metadata:
+      cwe: ["CWE-472: External Control of Assumed-Immutable Web Parameter"]
+      owasp_top_10: ["A04:2021-Insecure Design"]
+      tags: ["security", "payment", "stripe", "price-tampering"]
+      confidence: MEDIUM

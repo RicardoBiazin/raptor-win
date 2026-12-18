@@ -1,0 +1,30 @@
+rules:
+  # ---------------------------------------------------------------------------
+  # NAO e' regra do RAPTOR. "Upload com tipo e tamanho limitados": o multer, sem
+  # `limits`, aceita arquivo do tamanho que o disco/memoria aguentar (e, em modo
+  # memoria, derruba o processo com um unico envio grande); sem `fileFilter`,
+  # aceita qualquer tipo. Checado em 17/12/2026: nenhum pack do Registry
+  # (javascript, typescript, nodejsscan) tem regra de limite de upload.
+  #
+  # A regra acusa a configuracao, nao o uso: `multer({...})` sem a chave
+  # `limits`. `fileFilter` ausente fica no texto (tipo declarado pelo cliente e'
+  # forjavel, entao so' o limite e' tratado como achado).
+  # ---------------------------------------------------------------------------
+  - id: raptorwin.upload.multer-sem-limite-de-tamanho
+    message: >-
+      O multer foi configurado sem `limits`: aceita arquivo de qualquer tamanho. Um
+      único envio grande esgota memória ou disco (com `memoryStorage`, derruba o
+      processo) e qualquer pessoa com acesso à rota pode fazer isso. Defina
+      `limits: { fileSize: 5 * 1024 * 1024, files: 1 }` e, para o tipo, um
+      `fileFilter` que confira a extensão E o conteúdo (o `mimetype` vem do
+      cliente e é forjável).
+    languages: [javascript, typescript]
+    severity: WARNING
+    patterns:
+      - pattern: multer(...)
+      - pattern-not: "multer({..., limits: $L, ...})"
+    metadata:
+      cwe: ["CWE-770: Allocation of Resources Without Limits or Throttling"]
+      owasp_top_10: ["A04:2021-Insecure Design"]
+      tags: ["security", "upload", "multer", "dos"]
+      confidence: MEDIUM

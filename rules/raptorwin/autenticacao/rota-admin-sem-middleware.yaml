@@ -1,0 +1,39 @@
+rules:
+  # ---------------------------------------------------------------------------
+  # NAO e' regra do RAPTOR. "Rotas de admin trancadas": em Express a rota nao
+  # tem login por padrao. A forma mais comum do erro e' registrar `/admin/...`
+  # com o handler direto, sem passar por um middleware de autenticacao, e
+  # confiar que o botao so' aparece para o administrador.
+  #
+  # Indicio, nao prova: o middleware pode estar num `app.use('/admin', ...)`
+  # (a regra respeita esse caso quando vem ANTES na mesma funcao) ou num
+  # `app.use(auth)` global em outro arquivo. Por isso WARNING, com texto que
+  # manda conferir. So' acusa rota com prefixo /admin (e /api/admin).
+  # ---------------------------------------------------------------------------
+  - id: raptorwin.autenticacao.rota-admin-sem-middleware
+    message: >-
+      Rota de administração registrada sem middleware de autenticação/autorização
+      (só o caminho e o handler). Em Express nada protege a rota por padrão: quem
+      conhece a URL chama a API direto, mesmo que o botão só apareça para o admin.
+      Passe o middleware na própria rota (`app.get('/admin/x', requireAuth,
+      requireAdmin, handler)`) ou registre `app.use('/admin', requireAdmin)` ANTES
+      das rotas. Se a proteção está em um `app.use` global em outro arquivo, aceite
+      no baseline.
+    languages: [javascript, typescript]
+    severity: WARNING
+    patterns:
+      - pattern: $APP.$METODO("=~/^\/(api\/)?admin(\/.*)?$/", $HANDLER)
+      - metavariable-regex:
+          metavariable: $METODO
+          regex: ^(get|post|put|patch|delete|all)$
+      - metavariable-regex:
+          metavariable: $APP
+          regex: ^(app|router|api|server|admin\w*|\w*[Rr]outer)$
+      - pattern-not-inside: |
+          $APP.use("=~/^\/(api\/)?admin.*$/", ...);
+          ...
+    metadata:
+      cwe: ["CWE-862: Missing Authorization"]
+      owasp_top_10: ["A01:2021-Broken Access Control"]
+      tags: ["security", "express", "admin", "authorization"]
+      confidence: LOW

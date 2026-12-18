@@ -1,0 +1,39 @@
+rules:
+  # ---------------------------------------------------------------------------
+  # NAO e' regra do RAPTOR. "Modo debug desligado em producao" no Django. O
+  # Registry cobre o `app.run(debug=True)` do Flask, mas nao o `DEBUG = True`
+  # literal do `settings.py`, que com `ALLOWED_HOSTS` frouxo mostra a pagina
+  # amarela de erro com variaveis de ambiente e SECRET_KEY mascarada (e
+  # configuracoes) a qualquer visitante.
+  #
+  # So' o literal `True`: `DEBUG = os.environ.get(...)` e' o jeito certo e nao
+  # casa. Arquivos de desenvolvimento (`settings/dev.py`, `local.py`) ficam de
+  # fora pelo caminho.
+  # ---------------------------------------------------------------------------
+  - id: raptorwin.infra.django-debug-ligado
+    message: >-
+      `DEBUG = True` fixo no settings do Django. Em produção, qualquer erro mostra
+      a página de depuração com configurações, caminhos e consultas SQL. Leia de
+      variável de ambiente com padrão falso (`DEBUG = os.environ.get("DEBUG") ==
+      "1"`) e deixe o True só no settings de desenvolvimento.
+    languages: [python]
+    severity: ERROR
+    paths:
+      include:
+        - "**/settings.py"
+        - "**/settings/base.py"
+        - "**/settings/prod*.py"
+        - "**/settings/production.py"
+        - "**/settings_prod*.py"
+      exclude:
+        - "**/settings/dev*.py"
+        - "**/settings/local*.py"
+        - "**/settings/test*.py"
+    pattern: DEBUG = True
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      owasp_top_10: ["A05:2021-Security Misconfiguration"]
+      references:
+        - https://docs.djangoproject.com/en/stable/ref/settings/#debug
+      tags: ["security", "django", "debug"]
+      confidence: MEDIUM

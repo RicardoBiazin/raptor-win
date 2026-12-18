@@ -233,6 +233,32 @@ def _achados_dockerfile(arq: Path, rel: str) -> list[dict]:
     return out
 
 
+_RE_ENV_DEBUG = re.compile(
+    r"(?im)^\s*(?:export\s+)?(?:(?:FLASK_|DJANGO_|APP_|LARAVEL_)?DEBUG\s*=\s*[\"']?(?:true|1|yes|on)\b"
+    r"|NODE_ENV\s*=\s*[\"']?(?:development|dev)\b|APP_ENV\s*=\s*[\"']?(?:local|development|dev)\b)")
+_RE_ENV_PRODUCAO = re.compile(r"^\.env\.(?:production|prod)(?:\.local)?$", re.I)
+
+
+def _achados_debug_em_producao(arq: Path, rel: str, dockerfile: bool) -> list[dict]:
+    """Modo debug/desenvolvimento ligado onde o nome diz "produção": o framework mostra a
+    pilha de erro, variáveis de ambiente e (Django, Flask/Werkzeug) executa código remoto."""
+    try:
+        texto = arq.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    out = []
+    pat = (re.compile(r"(?im)^\s*ENV\s+(?:(?:FLASK_|DJANGO_|APP_)?DEBUG[= ]\s*[\"']?(?:true|1|yes|on)\b|"
+                      r"NODE_ENV[= ]\s*[\"']?(?:development|dev)\b)") if dockerfile else _RE_ENV_DEBUG)
+    for m in pat.finditer(texto):
+        out.append(_doc(
+            "infra.debug-em-producao", "MEDIUM", rel, _linha(texto, m.start()),
+            f"`{m.group(0).strip()[:50]}` ligado em arquivo de produção. Com o debug ligado o "
+            f"sistema devolve pilha de erro com caminhos e variáveis, e em Django/Flask o console "
+            f"interativo permite executar código. Desligue (`DEBUG=false`, `NODE_ENV=production`).",
+            ["CWE-489"]))
+    return out
+
+
 def escanear(alvos: list[Path], skip_dirs: set[str]) -> list[dict]:
     achados: list[dict] = []
     for alvo in alvos:
@@ -243,11 +269,21 @@ def escanear(alvos: list[Path], skip_dirs: set[str]) -> list[dict]:
             if any(x in skip_dirs for x in arq.parts) or not arq.is_file():
                 continue
             suf = arq.suffix.lower()
+            if _RE_ENV_PRODUCAO.match(arq.name):
+                try:
+                    achados += _achados_debug_em_producao(
+                        arq, str(arq.relative_to(Path.cwd())).replace("\\", "/"), False)
+                except ValueError:
+                    achados += _achados_debug_em_producao(arq, str(arq).replace("\\", "/"), False)
+                continue
             if suf not in (".yaml", ".yml") and not e_dockerfile(arq):
                 continue
             try:
                 rel = str(arq.relative_to(Path.cwd())).replace("\\", "/")
             except ValueError:
                 rel = str(arq).replace("\\", "/")
-            achados += _achados_dockerfile(arq, rel) if e_dockerfile(arq) else _achados_k8s(arq, rel)
+            if e_dockerfile(arq):
+                achados += _achados_dockerfile(arq, rel) + _achados_debug_em_producao(arq, rel, True)
+            else:
+                achados += _achados_k8s(arq, rel)
     return achados

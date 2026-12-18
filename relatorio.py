@@ -298,6 +298,14 @@ TESTES_A_MAO = [
     ("A04", "Envie 30 pedidos seguidos ao login e ao envio de e-mail/SMS.",
      "429 ou bloqueio antes do 30º."),
     ("A07", "Reuse um token vencido e um token com o payload alterado.", "401 nos dois."),
+    ("A03", "Envie o formulário direto por `curl`, sem o front: campos vazios, texto de 1 MB e tipo "
+            "errado (texto onde se espera número).", "400 ou 422 do SERVIDOR; nunca erro 500 nem aceite."),
+    ("A07", "Peça a redefinição de senha, espere o prazo e use o link; depois use-o uma segunda vez.",
+     "Recusado: o link expira e só vale uma vez."),
+    ("A04", "Altere o preço ou a quantidade na requisição de pagamento (DevTools → reenviar).",
+     "O servidor recalcula pelo catálogo e ignora o valor enviado."),
+    ("A09", "Erre a senha 5 vezes seguidas e procure o registro.",
+     "Há log da tentativa e, de preferência, alerta ou bloqueio."),
     ("A09", "Provoque um erro (ID inexistente) e leia a resposta ao cliente.",
      "Mensagem genérica, sem stack, SQL ou nome de tabela."),
 ]

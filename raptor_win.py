@@ -42,6 +42,8 @@ import binarios
 import supabase_config
 import infra_lint
 import agent_files
+import historico_git
+import deps_sem_uso
 import secrets_scan
 import sql_lint
 import typosquat
@@ -1627,6 +1629,9 @@ def main() -> int:
     ap.add_argument("--changed", metavar="REF", help="escanear só arquivos alterados desde <ref> git (ex.: origin/main)")
     ap.add_argument("--sca", action="store_true", help="também checar dependências vulneráveis (requirements.txt / package-lock.json) via OSV.dev")
     ap.add_argument("--secrets", action="store_true", help="também procurar credenciais no repositório e arquivos de segredo fora do .gitignore")
+    ap.add_argument("--historico", action="store_true",
+                    help="com --secrets: varrer também o HISTÓRICO do git atrás de credencial que já "
+                         "saiu do arquivo atual (git log -p, até 3000 commits, só leitura local)")
     ap.add_argument("--db-audit", action="store_true",
                     help="auditar o catálogo Postgres/Supabase ao vivo (SOMENTE LEITURA; "
                          "credencial só por variável de ambiente)")
@@ -1655,6 +1660,8 @@ def main() -> int:
         ap.error("--changed precisa de um alvo local (repositório git)")
     if args.logo and not args.html:
         ap.error("--logo precisa de --html")
+    if args.historico and not args.secrets:
+        ap.error("--historico precisa de --secrets")
 
     semgrep = find_semgrep()
 
@@ -1744,6 +1751,7 @@ def main() -> int:
             + supabase_config.escanear(targets, SKIP_DIRS)
             + infra_lint.escanear(targets, SKIP_DIRS)
             + agent_files.escanear(targets, SKIP_DIRS)
+            + deps_sem_uso.escanear(targets, SKIP_DIRS)
             + sql_lint.escanear(targets, SKIP_DIRS))
     if sqlf:
         # Mesma classificação de contexto dos achados do Semgrep (fixture/teste/
@@ -1763,6 +1771,8 @@ def main() -> int:
     seg = None
     if args.secrets and targets:
         seg = secrets_scan.escanear(targets, SKIP_DIRS)
+        if args.historico:
+            seg = seg + historico_git.escanear(targets, SKIP_DIRS)
         findings = sorted(findings + seg,
                           key=lambda f: (SEV_RANK.get(f["severity"], 9), f["path"], f["line"]))
         render_secrets(seg)

@@ -76,11 +76,29 @@ class Resp:
         self.status, self.headers, self.corpo, self.url = status, headers, corpo, url
 
 
+class _NaoSeguir(urllib.request.HTTPRedirectHandler):
+    """Devolve a 3xx como resposta, para ler o `Location` em vez de segui-lo."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+SEM_REDIRECT = "x-raptor-sem-redirect"
+
+
 def buscar(url: str, headers: dict | None = None, timeout: int = TIMEOUT) -> Resp | None:
-    """GET simples. Devolve None se não houver resposta (rede, DNS, timeout)."""
-    req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
+    """GET simples. Devolve None se não houver resposta (rede, DNS, timeout).
+
+    Com o cabeçalho interno `x-raptor-sem-redirect` a 3xx volta como resposta (o cabeçalho
+    não é enviado): é como se confere se o HTTP manda para o HTTPS.
+    """
+    cab = dict(headers or {})
+    sem_redirect = bool(cab.pop(SEM_REDIRECT, None))
+    req = urllib.request.Request(url, headers={"User-Agent": UA, **cab})
+    abrir = (urllib.request.build_opener(_NaoSeguir).open if sem_redirect
+             else urllib.request.urlopen)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with abrir(req, timeout=timeout) as r:
             corpo = r.read(MAX_BYTES)
             return Resp(r.status, {k.lower(): v for k, v in r.headers.items()}, corpo, r.geturl())
     except urllib.error.HTTPError as e:
@@ -410,6 +428,67 @@ def _achados_sri(url: str, html: str) -> list[dict]:
         evidencia=True)]
 
 
+_RE_RECURSO_HTTP = re.compile(
+    r"""<(script|img|iframe|source|video|audio|embed|link)\b([^>]*?)\b(?:src|href|data-src)\s*=\s*"""
+    r"""["'](http://[^"']+)["']""", re.I)
+_LOCAL_HTTP = re.compile(r"^http://(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(/|$)", re.I)
+
+
+def _achados_conteudo_misto(url: str, html: str) -> list[dict]:
+    """Recurso `http://` numa página `https://`: o navegador bloqueia script e iframe
+    (a página quebra) e deixa imagem passar com o cadeado riscado."""
+    if not url.lower().startswith("https://"):
+        return []
+    ativos, passivos = [], []
+    for m in _RE_RECURSO_HTTP.finditer(html):
+        tag, attrs, alvo = m.group(1).lower(), m.group(2), m.group(3)
+        if _LOCAL_HTTP.match(alvo):
+            continue
+        if tag == "link" and not re.search(r"\b(stylesheet|preload|icon)\b", attrs, re.I):
+            continue
+        (ativos if tag in ("script", "iframe", "link", "embed") else passivos).append(alvo[:90])
+    achados = []
+    if ativos:
+        achados.append(_achado(
+            "bundle.conteudo-misto-ativo", "MEDIUM", url,
+            f"A página HTTPS carrega {len(ativos)} script/estilo/iframe por HTTP "
+            f"({'; '.join(ativos[:3])}). O navegador bloqueia: a função some sem erro visível. Se "
+            f"não bloqueasse, qualquer rede no caminho trocaria o arquivo. Use `https://`.",
+            evidencia=True))
+    if passivos:
+        achados.append(_achado(
+            "bundle.conteudo-misto-passivo", "LOW", url,
+            f"A página HTTPS carrega {len(passivos)} imagem/mídia por HTTP ({'; '.join(passivos[:3])}): "
+            f"o cadeado do navegador some e a imagem pode ser trocada no caminho. Use `https://`.",
+            evidencia=True))
+    return achados
+
+
+def _achados_http_sem_redirect(url: str, bus) -> list[dict]:
+    """O endereço `http://` do site manda para o `https://`? Uma leitura, sem seguir o redirect."""
+    partes = urlparse(url)
+    if partes.scheme != "https":
+        return []
+    r = bus(f"http://{partes.netloc}/", headers={SEM_REDIRECT: "1"})
+    if r is None:
+        return []
+    destino = r.headers.get("location", "")
+    if r.status in (301, 302, 303, 307, 308):
+        if destino.lower().startswith("https://") or destino.startswith("/"):
+            return []
+        return [_achado("bundle.http-redireciona-para-http", "MEDIUM", f"http://{partes.netloc}/",
+                        f"`http://{partes.netloc}/` redireciona para `{destino[:80]}`, que não é HTTPS: "
+                        f"quem digita o endereço sem `https://` continua sem proteção.", evidencia=True)]
+    if r.status == 200 and r.corpo:
+        return [_achado(
+            "bundle.http-sem-redirect", "MEDIUM", f"http://{partes.netloc}/",
+            f"`http://{partes.netloc}/` responde 200 com conteúdo em vez de mandar para o HTTPS: "
+            f"quem digita o endereço sem `https://` (ou segue um link antigo) trafega sem cifra. "
+            f"Ligue o redirecionamento 301 para HTTPS no host (Netlify/Vercel: 'Force HTTPS').",
+            evidencia=True)]
+    return []
+
+
 def _achados_estado_ssr(url: str, html: str) -> list[dict]:
     """`__NEXT_DATA__` / `__NUXT__`: segredos e campos que não deveriam ir ao navegador."""
     achados = []
@@ -537,6 +616,8 @@ def escanear_urls(urls: list[str], buscar_fn=buscar) -> list[dict]:
                 f"(comum em WordPress/Joomla/Drupal). Remova a meta tag.", evidencia=True))
         achados += _achados_estado_ssr(url, texto_pag)
         achados += _achados_sri(url, texto_pag)
+        achados += _achados_conteudo_misto(url, texto_pag)
+        achados += _achados_http_sem_redirect(url, bus)
         scripts = []
         for src in _RE_SCRIPT.findall(texto_pag):
             absoluto = urljoin(url, src)

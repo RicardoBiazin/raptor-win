@@ -92,6 +92,25 @@ Windows launcher (puts `semgrep` on PATH automatically):
   reads a table → `[]`). Each **correction prompt** now ends with a *verification goal* for its rule
   family — something you can check from outside, like `curl -sI` showing the headers, or an anon request
   returning `[]` — instead of only "add a test".
+- `--historico` (with `--secrets`) — also scan the **git history**: every line ever added (`git log -p`, up
+  to 3000 commits, local and read-only) is checked with the high-precision provider formats, and a
+  secret that is **no longer in the current file** is reported with the commit and date (the value is
+  never printed). Also reports `.env`, keys and credential files that a commit added and a later commit
+  deleted (an `.env` with no credential in it is ignored). Deleting a line does not delete the secret:
+  it stays in every clone, so the message says to revoke it first. Without the flag nothing changes.
+- **Unused npm packages** (always on): a `dependencies` entry that no source, config, stylesheet,
+  `scripts` entry or HTML file mentions is `LOW` (`supply.dependencia-sem-uso`) — less third-party code to
+  trust. Usages that never appear by name (sharp for Next, typescript via tsconfig, sass via `.scss`,
+  `@types/*`, `@babel/*`, workspace links) are skipped; only `dependencies`, not `devDependencies`.
+- **Supabase login policy** (`supabase/config.toml`): `minimum_password_length` below 8, `otp_expiry` above
+  one hour (the reset/invite/confirmation link stays valid for hours) and `jwt_expiry` above one hour.
+- **Debug in production**: `DEBUG`/`FLASK_DEBUG`/`NODE_ENV=development` in `.env.production` and in
+  Dockerfile `ENV`, and a literal `DEBUG = True` in Django `settings.py` (`rules/raptorwin/infra/`).
+- **Admin routes** (`rules/raptorwin/autenticacao/rota-admin-sem-middleware.yaml`): Express
+  `app.get("/admin/…", handler)` with no middleware and no earlier `app.use("/admin", …)`; **upload limits**
+  (`upload/multer-sem-limites.yaml`): `multer(...)` without `limits`; **charge amount from the client**
+  (`pagamento/valor-vindo-do-cliente.yaml`): `amount`/`unit_amount`/`transaction_amount` tainted by the request
+  body, query or `req.json()` (a value read from the database or a `PRECOS[...]` catalog cuts the flow).
 - **Evidence column:** every finding is `confirmado` (observed on the real target: exact version
   matched in OSV, `--db-audit` catalog facts, `--url` responses — exposed path content, anon read that
   returned rows, decoded `service_role` JWT, missing headers) or `indício` (a code pattern to verify:
@@ -408,6 +427,10 @@ aptor-win` (override with `RAPTOR_WIN_CACHE`).
     (`*.firebaseio.com`, `*.firebasedatabase.app`), one `GET <db>/.json?shallow=true` — which returns
     only the names of the top-level nodes, never values — and the count is reported. `401` (the good
     answer) and an empty database are not findings;
+  - **HTTP → HTTPS**: one `GET http://<host>/` that does **not** follow redirects; `200` with content, or a
+    redirect to another `http://`, is reported (a `301` to `https://` is the good answer). **Mixed content**:
+    scripts, styles and iframes loaded by `http://` on an HTTPS page (the browser blocks them, so features
+    vanish silently), and images/media by `http://`;
   - **cookie attributes** (`Secure`, `HttpOnly`, `SameSite`) on the page's own `Set-Cookie`; the
     `sb-*-auth-token` cookies of `@supabase/ssr` are exempt from `HttpOnly` (it is by design);
   - **server-side state** (`__NEXT_DATA__`, `window.__NUXT__`): secret patterns inside it, and fields
@@ -498,6 +521,40 @@ weekly, with Windows Task Scheduler:
 schtasks /create /tn "raptor-win weekly" /sc weekly /d MON /st 09:00 /f `
   /tr "powershell -NoProfile -ExecutionPolicy Bypass -File C:\DEV\raptor-win\scan-all.ps1 -Base C:\DEV"
 ```
+
+### The 25-point web-app security checklist: what raptor-win checks
+
+A popular checklist for apps built with AI assistants, item by item. "Static" = found by reading
+the repository; "--url" = found on the published site; "manual" = a scan cannot prove it, and the
+executive report lists the test to run by hand (`--executivo` / `--html`, "Teste à mão").
+
+| # | Item | Where it is covered |
+|---|------|---------------------|
+| 1 | Real authentication | static: Edge Functions without auth, captcha fail-open, JWT decoded by hand / `ignoreExpiration`, Supabase redirect allowlist; manual: login on every route |
+| 2 | API keys hidden | static `--secrets` (30+ provider formats), `--url` (secrets in JS incl. lazy chunks, source maps) |
+| 3 | Database protected | static SQL/RLS lint, `--db-audit` (live catalog), `--url` anon table reads, Firebase rules + open Realtime DB |
+| 4 | HTTPS enforced | `--url`: `http://` that does not redirect, redirect to another `http://`, HSTS, **mixed content** |
+| 5 | Password hashing | static: RAPTOR/Registry rules for weak/unsalted hashes (md5, sha1, plain) |
+| 6 | Server-side form validation | manual (test: send the form with `curl`, no front end) |
+| 7 | XSS protection | static: RAPTOR/Registry XSS rules, `dom-sinks`, `href-scheme`; `--url`: CSP |
+| 8 | Suspicious-activity monitoring | manual (test: 5 wrong logins, look for the log) |
+| 9 | Admin routes locked | static: Express `/admin` routes with no middleware, Edge Functions with service_role and no authorization |
+| 10 | Parameterized queries | static: RAPTOR SQL/NoSQL/command taint rules |
+| 11 | Environment variables checked | static: public-prefix secrets (`VITE_`/`NEXT_PUBLIC_`), `.env` tracked, `.env.example` hygiene |
+| 12 | Rate limiting | manual (test: 30 requests to login) |
+| 13 | CORS restricted | static: reflection, `*`, `null`; `--url`: live `Access-Control-Allow-Origin` |
+| 14 | Security headers | static (`netlify.toml`, `_headers`, `vercel.json`) and `--url` (live values) |
+| 15 | Session cookies protected | `--url`: `Secure`/`HttpOnly`/`SameSite`; static: Express cookie/session rules |
+| 16 | CSRF | partial: `SameSite` on `--url`, Registry Django/Flask/Pyramid CSRF rules; manual otherwise |
+| 17 | Password-reset link expires | static: Supabase `otp_expiry` > 1 h in `config.toml`; manual (test: reuse the link) |
+| 18 | Upload limited by type and size | static: `multer` without `limits`; `--db-audit`: storage buckets without size/type limit |
+| 19 | Prices and payments verified | static: charge `amount` taken from the request (Stripe/Mercado Pago), Stripe webhook without signature check; manual (tamper with the price) |
+| 20 | Debug off in production | static: Django `DEBUG = True`, Flask `debug=True`, `DEBUG`/`NODE_ENV=development` in `.env.production` and Dockerfiles, source maps |
+| 21 | Vulnerable dependencies updated | `--sca` (OSV + CISA KEV + EPSS), `--url` (Retire.js libraries) |
+| 22 | Unused packages removed | static: npm `dependencies` that no file cites (`supply.dependencia-sem-uso`) |
+| 23 | Exposed files search | `--url`: 45+ content-checked paths (.env*, .git, dumps, keys, tfstate…) and committed binaries/dumps in git |
+| 24 | Git history scanned for leaked secrets | `--secrets --historico`: `git log -p`, plus `.env`/key files committed and later deleted |
+| 25 | Compromised keys revoked and rotated | not verifiable (needs the provider); every secret finding says to **revoke**, never just delete |
 
 ### Weekly refresh of rules and data
 
