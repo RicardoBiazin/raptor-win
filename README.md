@@ -24,7 +24,7 @@ For the **full** RAPTOR (fuzzing, crash replay, exploit/patch generation, the au
 | Static analysis (Semgrep) | Run/execute any target code |
 | RAPTOR rules + Registry packs (auto by language) | Fuzzing, binary analysis, `rr` |
 | **Dependency scanning (SCA) via OSV.dev** (`--sca`) | Generate exploits or patches |
-| npm lockfiles: `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` | — |
+| npm lockfiles: `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`; PHP: `composer.lock` (Packagist) | — |
 | **Typosquat detection** on dependency names (`--sca`) | — |
 | **GitHub Actions** in `.github/workflows` scanned as dependencies (`--sca`) | — |
 | **Secret scanning (`--secrets`)**, incl. secret files not in `.gitignore` | — |
@@ -154,7 +154,17 @@ Windows launcher (puts `semgrep` on PATH automatically):
      assigned to secret-looking names (also with a prefix: `OPENAI_API_KEY = "…"`).
   2. **Secret-bearing files that git isn't ignoring.** A `.env` outside `.gitignore` hasn't
      leaked *yet* — it leaks on the next `git add -A`, and by then the only real fix is rotating
-     the credential. This check asks git directly, so it can't false-positive.
+     the credential. This check asks git directly, from the file's own folder, so a `.env`
+     ignored by a **submodule**'s `.gitignore` is not reported.
+  3. **Secret-bearing files inside the folder the web server serves** (`public/`,
+     `public_html/`, `htdocs/`, `wwwroot/`, `static/`): `secrets.segredo-na-pasta-publica`,
+     CRITICAL. No commit is needed for this one to leak: Apache and nginx send any existing
+     file, and the stock Laravel `.htaccess` does not block dotfiles. Found in a real Laravel
+     app with a dashboards submodule under `public/`.
+
+  A `.env` counts as holding a credential when a value matches a token pattern, looks
+  high-entropy, **or sits under a secret-looking name** (`DB_PASS=…`, `SMTP_PASSWORD=…`): short
+  database passwords used to come out as "no credential in the content".
 
   Runs without Semgrep (`--secrets --no-raptor --no-registry`). Findings join the normal list, so
   they flow through the console, Markdown, SARIF and `--fail-on` with no special handling.
@@ -164,7 +174,8 @@ Windows launcher (puts `semgrep` on PATH automatically):
   reads. Measured on three real repositories: **0 false positives**.
 
 - `--sca` — also run **dependency scanning (SCA)**: parses `requirements.txt`, `package-lock.json`,
-  `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `poetry.lock`, `Pipfile.lock`,
+  `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `poetry.lock`, `Pipfile.lock`, `composer.lock`
+  (packages installed from a branch, like `dev-main`, count as unpinned instead of checked),
   **and enumerates packages actually installed in a project's `.venv`**
   (so unpinned `requirements.txt` still gets checked), then queries **OSV.dev** (free, no key) and
   reports known CVEs per package, with the fixed version and a link. SCA findings join SAST and
@@ -355,7 +366,10 @@ aptor-win` (override with `RAPTOR_WIN_CACHE`).
 - `--no-raptor` / `--no-registry` — drop one of the rule sources.
 - `--raptor-rules DIR` — point at a different RAPTOR rules folder (e.g. your own RAPTOR checkout).
 - `--exclude PATTERN` — extra exclusion (repeatable). `node_modules`, `.git`, `dist`, `venv`,
-  `site-packages`, `.tox`, build/cache dirs, etc. are excluded by default.
+  `site-packages`, `.tox`, build/cache dirs, etc. are excluded by default. A plain folder name
+  (`--exclude storage`) is also skipped by the secret, SCA and other local scanners, not only by
+  Semgrep: useful for runtime data such as Laravel's `storage/` (uploads and logs). Patterns with
+  `/` or wildcards apply to Semgrep only.
 
   **The scanned project does not decide the scope.** With Semgrep ≥ 1.95 the scan runs with
   `--x-ignore-semgrepignore-files`: a `.semgrepignore` inside the target is ignored. Without it,

@@ -173,6 +173,12 @@ def _ler(arquivo: Path) -> str | None:
         return None
 
 
+_NOME_DE_SEGREDO_RE = re.compile(
+    r"(^|_)(PASS|PASSWORD|PASSWD|SENHA|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|"
+    r"ACCESS_?KEY|CLIENT_SECRET|CREDENTIALS?)(_|$)")
+_VALORES_VAZIOS = {"null", "none", "nil", "false", "true", "0", "''", '""'}
+
+
 def _env_tem_credencial(texto: str) -> bool:
     """Algum valor deste arquivo de ambiente parece credencial?
 
@@ -190,10 +196,18 @@ def _env_tem_credencial(texto: str) -> bool:
         linha = linha.strip()
         if not linha or linha.startswith("#") or "=" not in linha:
             continue
-        valor = linha.split("=", 1)[1].strip().strip("\"'")
+        nome, valor = linha.split("=", 1)
+        valor = valor.strip().strip("\"'")
         if not valor or PLACEHOLDER_RE.match(valor):
             continue
         if any(r.re.search(valor) for r in REGRAS):
+            return True
+        # O NOME diz que e' senha: `DB_PASS=Casa2024` e' credencial com 8
+        # caracteres, e a regra de entropia abaixo (20+) deixava passar a senha
+        # de banco curta, que e' a mais comum. Medido num caso real: duas
+        # senhas de 9 caracteres saiam como "sem credencial no conteudo".
+        if _NOME_DE_SEGREDO_RE.search(nome.strip().removeprefix("export ").upper()) \
+                and valor.lower() not in _VALORES_VAZIOS:
             return True
         # Sem prefixo conhecido: entropia é o que separa credencial de
         # configuração. "PDV Demo", "logo-pdv.svg", "1" não são segredo;
@@ -205,14 +219,39 @@ def _env_tem_credencial(texto: str) -> bool:
 
 
 def _ignorado_pelo_git(raiz: Path, arquivo: Path) -> bool | None:
-    """O git ignora este arquivo? None quando não há git para perguntar."""
+    """O git ignora este arquivo? None quando não há git para perguntar.
+
+    Pergunta a partir da PASTA DO ARQUIVO, e não da raiz: arquivo dentro de um
+    submodule pertence ao repositório do submodule, e é o .gitignore de lá que
+    vale. Perguntado da raiz, o git responde "is in submodule" (código 128) --
+    que antes virava "não ignorado" e acusava um .env que o submodule ignora.
+    Só 0 (ignorado) e 1 (não ignorado) são resposta; o resto é "não sei".
+    """
     try:
         p = subprocess.run(
-            ["git", "-C", str(raiz), "check-ignore", "-q", str(arquivo)],
+            ["git", "-C", str(arquivo.parent), "check-ignore", "-q", arquivo.name],
             capture_output=True, timeout=10)
-        return p.returncode == 0
     except Exception:
         return None
+    if p.returncode == 0:
+        return True
+    if p.returncode == 1:
+        return False
+    return None
+
+
+# Pasta que o servidor web (ou o build do front) entrega como está: Laravel e
+# Vite/Next usam `public/`; hospedagem compartilhada, `public_html`/`htdocs`;
+# IIS, `wwwroot`; SvelteKit/Hugo, `static`. Arquivo de segredo aqui dentro não
+# precisa de commit nenhum para vazar: basta alguém pedir a URL.
+PASTAS_PUBLICAS = {"public", "public_html", "htdocs", "wwwroot", "static"}
+
+
+def _na_pasta_publica(raiz: Path, rel_norm: str) -> bool:
+    pastas = [p.lower() for p in rel_norm.split("/")[:-1]]
+    if raiz.name.lower() in PASTAS_PUBLICAS:
+        pastas.append(raiz.name.lower())
+    return any(p in PASTAS_PUBLICAS for p in pastas)
 
 
 def _e_repo_git(raiz: Path) -> bool:
@@ -397,6 +436,34 @@ def escanear(alvos: list[Path], skip_dirs: set[str]) -> list[dict]:
                         "histórico só se corrige rotacionando a credencial."),
                     "context": "sem credencial no conteúdo" if env_sem_segredo else "",
                 })
+
+        # --- 1b. arquivo de segredo dentro da pasta que o site entrega ----
+        # Independe do git: um .env ignorado e nunca commitado, mas em
+        # `public/`, sai inteiro para quem pedir a URL. Caso real: os .env dos
+        # dashboards Python (usuário e senha do banco, segredo do proxy) num
+        # submodule dentro do `public/` de um Laravel; o Apache serve arquivo
+        # que existe sem passar pelo index.php, e o .htaccess padrão não
+        # bloqueia arquivo que começa com ponto.
+        if SEGREDO_NO_NOME_RE.search(rel_norm) and not modelo and \
+                _na_pasta_publica(raiz, rel_norm):
+            achados.append({
+                "rule": "secrets.segredo-na-pasta-publica",
+                "severity": "LOW" if env_sem_segredo else "CRITICAL",
+                "path": rel_norm,
+                "line": 0,
+                "context": "sem credencial no conteúdo" if env_sem_segredo else "",
+                "message": (
+                    "Arquivo de credenciais dentro da pasta que o servidor web "
+                    "(ou o build do front) entrega como está: quem pedir a URL "
+                    "recebe o arquivo, mesmo sem commit nenhum. Confira com "
+                    "`curl -I https://<site>/<caminho a partir da pasta "
+                    "pública>` (200 = exposto). Corrija tirando o arquivo da "
+                    "pasta pública; enquanto isso, bloqueie arquivo oculto no "
+                    "servidor (Apache: `RewriteRule (^|/)\\.(?!well-known/) - "
+                    "[F,L]` no .htaccess; nginx: `location ~ /\\.(?!well-known)"
+                    " { deny all; }`). Se respondeu 200 algum dia, rotacione "
+                    "as credenciais."),
+            })
 
         # Conteúdo de arquivo de segredo já ignorado não é achado: ele
         # existe para guardar credencial, e o git não vai levá-lo.

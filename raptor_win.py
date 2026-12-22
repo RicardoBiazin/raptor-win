@@ -129,6 +129,22 @@ SKIP_DIRS = {
     ".gradle", ".cache", "htmlcov",
 }
 
+def pastas_puladas(excludes: list[str]) -> set[str]:
+    """SKIP_DIRS mais as pastas que o usuario pediu para pular com --exclude.
+
+    O `--exclude` ia so' para o Semgrep. Os outros varredores (segredos, SCA,
+    binarios, infra...) percorriam a pasta mesmo assim: no `storage/` de um
+    Laravel de producao -- 70 mil arquivos, 14 GB de anexo e log -- o scanner de
+    segredos lia tudo, inclusive documento de cliente. Aqui so' entra nome
+    simples de pasta (`storage`, `uploads`), comparado com cada parte do
+    caminho, como o SKIP_DIRS; padrao com `/` ou curinga continua valendo so'
+    para o Semgrep, que sabe interpreta'-lo.
+    """
+    extras = {e.strip().strip("/\\") for e in excludes
+              if e and not any(c in e.strip().strip("/\\") for c in "/\\*?[")}
+    return SKIP_DIRS | {e for e in extras if e}
+
+
 # Severity ordering (Semgrep uses ERROR/WARNING/INFO; registry rules also emit
 # CRITICAL/HIGH/MEDIUM/LOW in extra.severity/metadata).
 SEV_RANK = {"CRITICAL": 0, "ERROR": 1, "HIGH": 2, "WARNING": 3,
@@ -215,13 +231,14 @@ def find_semgrep() -> str | None:
     return None
 
 
-def detect_languages(targets: list[Path]) -> set[str]:
+def detect_languages(targets: list[Path], skip_dirs: "set[str] | None" = None) -> set[str]:
     """Extensões encontradas, MAIS os packs que só o nome do arquivo revela.
 
     Os nomes entram no mesmo conjunto já resolvidos como pack (`p/dockerfile`),
     e não como extensão: assim `build_configs` continua com uma lista só para
     percorrer, e quem lê não precisa saber que há duas origens.
     """
+    pular = SKIP_DIRS if skip_dirs is None else skip_dirs
     achados: set[str] = set()
 
     def registrar(p: Path) -> None:
@@ -235,7 +252,7 @@ def detect_languages(targets: list[Path]) -> set[str]:
         for p in t.rglob("*"):
             if p.is_dir():
                 continue
-            if any(part in SKIP_DIRS for part in p.parts):
+            if any(part in pular for part in p.parts):
                 continue
             registrar(p)
     return achados
@@ -535,7 +552,8 @@ def collect(sg: dict) -> list[dict]:
 
 
 def short_rule(rule: str) -> str:
-    return rule.split(".")[-1] if "." in rule else rule
+    # mesma regra do relatorio executivo: as do RAPTOR terminam na linguagem
+    return relatorio._curta(rule)
 
 
 def render_console(findings: list[dict], files_scanned: int, rules_run: int,
@@ -752,7 +770,8 @@ def changed_files(target: Path, ref: str) -> "list[Path] | None":
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 OSV_VULN = "https://api.osv.dev/v1/vulns/"
 SCA_MANIFESTS = ("requirements.txt", "package-lock.json", "npm-shrinkwrap.json",
-                 "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "Pipfile.lock")
+                 "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "Pipfile.lock",
+                 "composer.lock")
 
 # Workflows do GitHub Actions. As `uses:` de um workflow SAO dependencias --
 # codigo de terceiro que roda com o token do repositorio -- e o OSV as indexa
@@ -790,7 +809,8 @@ def _e_workflow_gha(p: Path) -> bool:
     return "workflows" in partes and ".github" in partes
 
 
-def find_manifests(targets: list[Path]) -> list[Path]:
+def find_manifests(targets: list[Path], skip_dirs: "set[str] | None" = None) -> list[Path]:
+    pular = SKIP_DIRS if skip_dirs is None else skip_dirs
     out: list[Path] = []
     for t in targets:
         if t.is_file() and (_e_manifesto(t.name) or _e_workflow_gha(t)
@@ -799,7 +819,7 @@ def find_manifests(targets: list[Path]) -> list[Path]:
             continue
         if t.is_dir():
             for p in t.rglob("*"):
-                if any(x in SKIP_DIRS for x in p.parts) or not p.is_file():
+                if any(x in pular for x in p.parts) or not p.is_file():
                     continue
                 if (_e_manifesto(p.name) or _e_workflow_gha(p)
                         or supply_chain.e_fonte_deno(p)):
@@ -1102,6 +1122,38 @@ def parse_poetry_lock(path: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+def parse_composer_lock(path: Path) -> list[tuple[str, str, str]]:
+    """Dependencias PHP (Composer), ecossistema Packagist do OSV.
+
+    Sem isto um projeto Laravel inteiro passava pela SCA olhando so' o
+    package-lock.json do front: o framework, o Guzzle, o Symfony e o resto da
+    `vendor/` ficavam fora, e o relatorio nao dizia que ficaram.
+
+    Versao: o Composer grava a tag como esta' no repositorio (`v6.4.1` no
+    Symfony, `2.0.3` em outros); o OSV casa as duas formas (conferido com
+    symfony/http-kernel e laravel/framework). Pacote instalado de branch
+    (`dev-main`, `1.x-dev`) nao tem versao publicada para consultar: entra com
+    versao vazia e conta em "sem pin", em vez de sair como verificado.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return []
+    out: list[tuple[str, str, str]] = []
+    for bloco in ("packages", "packages-dev"):
+        for pkg in data.get(bloco) or []:
+            if not isinstance(pkg, dict):
+                continue
+            nome = str(pkg.get("name") or "").strip()
+            if not nome:
+                continue
+            versao = str(pkg.get("version") or "").strip()
+            if versao.startswith("dev-") or versao.endswith("-dev"):
+                versao = ""
+            out.append(("Packagist", nome, versao))
+    return out
+
+
 def parse_pipfile_lock(path: Path) -> list[tuple[str, str, str]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
@@ -1273,10 +1325,11 @@ def _consulta_gha(deps: list[tuple[str, str, str]]) -> tuple[dict, dict, list]:
     return hits, detalhes, revisar
 
 
-def run_sca(targets: list[Path]) -> "dict | None":
-    manifests = find_manifests(targets)
+def run_sca(targets: list[Path], skip_dirs: "set[str] | None" = None) -> "dict | None":
+    manifests = find_manifests(targets, skip_dirs)
     parsers = {
         "requirements.txt": parse_requirements, "package-lock.json": parse_package_lock,
+        "composer.lock": parse_composer_lock,
         # npm-shrinkwrap.json tem EXATAMENTE o formato do package-lock e tem
         # precedencia sobre ele quando os dois existem. Sem esta linha, um
         # projeto que publica shrinkwrap era lido como se nao tivesse lock.
@@ -1646,7 +1699,10 @@ def main() -> int:
     ap.add_argument("--no-raptor", action="store_true", help="não usar as regras do RAPTOR")
     ap.add_argument("--no-registry", action="store_true", help="não usar os packs do Semgrep Registry")
     ap.add_argument("--raptor-rules", metavar="DIR", help="caminho alternativo para as regras do RAPTOR")
-    ap.add_argument("--exclude", action="append", default=[], help="padrão de exclusão (repetível)")
+    ap.add_argument("--exclude", action="append", default=[],
+                    help="padrão de exclusão (repetível). Nome simples de pasta "
+                         "(ex.: storage) vale também para segredos, SCA e demais "
+                         "verificações locais, não só para o Semgrep")
     ap.add_argument("--baseline", metavar="FILE", nargs="?", const=baseline_mod.NOME_PADRAO,
                     help=f"arquivo de riscos aceitos (padrao: {baseline_mod.NOME_PADRAO} se existir)")
     ap.add_argument("--sugerir-baseline", action="store_true",
@@ -1683,7 +1739,8 @@ def main() -> int:
         print(f"modo --changed: {len(targets)} arquivo(s) alterado(s) desde {args.changed}")
 
     raptor_rules = Path(args.raptor_rules).resolve() if args.raptor_rules else RAPTOR_RULES
-    exts = detect_languages(targets) if targets else set()
+    pular = pastas_puladas(args.exclude)
+    exts = detect_languages(targets, pular) if targets else set()
     configs = (build_configs(exts, not args.no_raptor, not args.no_registry, raptor_rules)
                if targets else [])
     if not configs and not args.sca and not args.secrets and not args.db_audit and not args.url:
@@ -1745,14 +1802,14 @@ def main() -> int:
     # vercel.json). Mesma natureza do sql_lint: leitura local, sem rede, sem
     # flag. E mesma razão de existir -- o Semgrep olha código, e esta
     # configuração não é código, então ninguém olhava.
-    sqlf = (headers_lint.escanear(targets, SKIP_DIRS)
-            + supply_chain.escanear(targets, SKIP_DIRS)
-            + binarios.escanear(targets, SKIP_DIRS)
-            + supabase_config.escanear(targets, SKIP_DIRS)
-            + infra_lint.escanear(targets, SKIP_DIRS)
-            + agent_files.escanear(targets, SKIP_DIRS)
-            + deps_sem_uso.escanear(targets, SKIP_DIRS)
-            + sql_lint.escanear(targets, SKIP_DIRS))
+    sqlf = (headers_lint.escanear(targets, pular)
+            + supply_chain.escanear(targets, pular)
+            + binarios.escanear(targets, pular)
+            + supabase_config.escanear(targets, pular)
+            + infra_lint.escanear(targets, pular)
+            + agent_files.escanear(targets, pular)
+            + deps_sem_uso.escanear(targets, pular)
+            + sql_lint.escanear(targets, pular))
     if sqlf:
         # Mesma classificação de contexto dos achados do Semgrep (fixture/teste/
         # tooling), para que a contagem "exigem atenção" trate SQL igual ao resto.
@@ -1770,9 +1827,9 @@ def main() -> int:
     # como outro qualquer — não merece um relatório separado que ninguém lê.
     seg = None
     if args.secrets and targets:
-        seg = secrets_scan.escanear(targets, SKIP_DIRS)
+        seg = secrets_scan.escanear(targets, pular)
         if args.historico:
-            seg = seg + historico_git.escanear(targets, SKIP_DIRS)
+            seg = seg + historico_git.escanear(targets, pular)
         findings = sorted(findings + seg,
                           key=lambda f: (SEV_RANK.get(f["severity"], 9), f["path"], f["line"]))
         render_secrets(seg)
@@ -1785,7 +1842,7 @@ def main() -> int:
 
     sca = None
     if args.sca and targets:
-        sca = run_sca(targets)
+        sca = run_sca(targets, pular)
         render_sca(sca)
         if not sca.get("error"):
             findings = sorted(findings + sca.get("findings", []),

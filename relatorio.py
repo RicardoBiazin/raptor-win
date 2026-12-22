@@ -108,8 +108,28 @@ def mascarar(texto: str) -> str:
     return texto
 
 
+#: Ultimo segmento que e' so' a linguagem da regra, nao o nome dela.
+_SUFIXO_LINGUAGEM = frozenset({
+    "php", "js", "javascript", "ts", "typescript", "py", "python", "java", "go",
+    "golang", "rb", "ruby", "c", "cpp", "cs", "csharp", "rust", "kotlin", "swift",
+    "scala", "bash", "sh", "generic", "yaml", "sql", "html"})
+
+
 def _curta(rule: str) -> str:
-    return rule.split(".")[-1] if "." in rule else rule
+    """Nome curto da regra para tabela, console e SARIF.
+
+    O ultimo segmento basta quase sempre (`dom-html-sink`), mas as regras do
+    RAPTOR terminam na LINGUAGEM: `...sql.concatenation.php` e
+    `...crypto.weak-hash.php` saiam as duas como `php`, e um relatorio de
+    Laravel listava 34 injecoes de SQL e 10 hashes fracos todos sob o mesmo
+    nome. Quando o fim e' linguagem, vao os tres ultimos segmentos.
+    """
+    if "." not in rule:
+        return rule
+    partes = rule.split(".")
+    if partes[-1].lower() in _SUFIXO_LINGUAGEM and len(partes) >= 3:
+        return ".".join(partes[-3:])
+    return partes[-1]
 
 
 def e_sensivel(f: dict) -> bool:
